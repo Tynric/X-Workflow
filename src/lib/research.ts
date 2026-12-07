@@ -6,36 +6,51 @@ import type {
   FormatSuggestion,
   HotTopic,
   IntelItem,
+  TrendChannel,
 } from "@/types/workflow";
+import { PLACEHOLDER_DRAFT_MARK } from "@/lib/publishing";
 import {
-  CHINESE_VOICE_RULES,
+  DEFAULT_VOICE_RULES_EN,
+  DEFAULT_VOICE_RULES_ZH,
+  LEGACY_DEFAULT_VOICE_RULES,
+  sanitizeVoiceText,
+} from "@/lib/styleRules";
+import {
   DRAFT_PROMPT_EN,
   DRAFT_PROMPT_ZH,
-  ENGLISH_VOICE_RULES,
   scriptRuleFor,
 } from "@/lib/promptPacks";
-import { DEFAULT_VOICE_RULES, sanitizeVoiceText } from "@/lib/styleRules";
 import { convertToTraditional } from "@/lib/scriptConvert";
 import { getContentModeMeta } from "@/lib/templates";
+
+export interface DraftParagraph {
+  id: string;
+  text: string;
+  zhGloss?: string;
+  imageCaption?: string;
+}
 
 export interface GeneratedDraftPayload {
   titleCandidates: string[];
   activeTitle: string;
-  titleZhGloss?: string;
   intro: string;
-  introZhGloss?: string;
+  introParagraphs?: DraftParagraph[];
   sections: Array<{
     heading: string;
     headingZhGloss?: string;
     content: string;
-    contentZhGloss?: string;
     imageCaption?: string;
+    zhGloss?: string;
+    paragraphs?: DraftParagraph[];
   }>;
   cta: string;
-  ctaZhGloss?: string;
+  ctaParagraphs?: DraftParagraph[];
   firstReplyLinks?: string[];
   coverTitle?: string;
   coverSubtitle?: string;
+  titleZhGloss?: string;
+  introZhGloss?: string;
+  ctaZhGloss?: string;
 }
 
 export const QUICK_HOTSPOT_TAGS = [
@@ -132,35 +147,247 @@ export function parseRssItems(
   return items;
 }
 
+export function clipTopicLabel(text: string, max = 32): string {
+  const clean = text.trim().replace(/\s+/g, " ");
+  if (clean.length <= max) return clean;
+  const slice = clean.slice(0, max);
+  const breakAt = Math.max(
+    slice.lastIndexOf(" "),
+    slice.lastIndexOf("，"),
+    slice.lastIndexOf("、"),
+    slice.lastIndexOf("："),
+    slice.lastIndexOf(":")
+  );
+  const cut =
+    breakAt >= Math.floor(max * 0.45) ? slice.slice(0, breakAt) : slice;
+  return `${cut.trim()}…`;
+}
+
+const INSTRUCTIONAL_SUMMARY = /就写这个选题|不会改换成别的热点|选中后按你输入/;
+
+export function preferChineseTopicLabel(
+  title: string,
+  zhSummary?: string
+): string {
+  const topic = title.trim();
+  if (/[\u4e00-\u9fa5]/.test(topic)) return topic;
+  const zh = (zhSummary || "").trim();
+  if (
+    zh &&
+    /[\u4e00-\u9fa5]{4,}/.test(zh) &&
+    zh !== topic &&
+    !INSTRUCTIONAL_SUMMARY.test(zh)
+  ) {
+    return zh.split(/[。！？.!?]/)[0].trim();
+  }
+  return topic;
+}
+
+export const QUALITY_TEST_TOPIC =
+  "How Gemini's latest models are changing the developer toolchain";
+
+export function buildTopicRefinements(title: string, summary?: string): string[] {
+  const clean = title.trim();
+  if (!clean) return [];
+  const gist = (summary || "")
+    .replace(/就写这个选题[\s\S]*$/, "")
+    .trim();
+  const stake = gist && !/[\u4e00-\u9fa5]/.test(gist)
+    ? `The stake: ${gist.split(/[.。]/)[0]}`.slice(0, 180)
+    : `What changes for developers: ${clean}`;
+  return Array.from(
+    new Set([clean, stake, `The part people are missing about ${clean}`].map((item) => item.trim()))
+  ).slice(0, 3);
+}
+
+export function buildQueryTopic(query: string): HotTopic {
+  const title = query.trim();
+  return {
+    id: `hot-query-${title.toLowerCase().slice(0, 48)}`,
+    title,
+    zhSummary: "就写这个选题。选中后按你输入的原题写长文，不会改换成别的热点。",
+    summary: `用户指定选题：${title}`,
+    recommendScore: 99,
+    tag: "我的选题",
+    source: "你的选题",
+    channel: "chinese",
+    heat: "就写这篇",
+  };
+}
+
+export function mergeTrendResults(params: {
+  query: string;
+  live: HotTopic[];
+  fallback: HotTopic[];
+  channel?: TrendChannel;
+  limit?: number;
+}): HotTopic[] {
+  const limit = params.limit ?? 18;
+  const channel = params.channel ?? "all";
+  const query = params.query.trim();
+  const qLower = query.toLowerCase();
+  const user = query ? buildQueryTopic(query) : null;
+
+  const matchesQuery = (topic: HotTopic) => {
+    if (!qLower) return true;
+    // Live feeds stamp `tag` with the raw search, so tag must not count as a match.
+    const hay = `${topic.title} ${topic.zhSummary} ${topic.summary} ${topic.source}`.toLowerCase();
+    return hay.includes(qLower);
+  };
+
+  const allowChannel = (topic: HotTopic) =>
+    channel === "all" ||
+    topic.channel === channel ||
+    topic.source === "你的选题";
+
+  const seen = new Set<string>();
+  const out: HotTopic[] = [];
+  const push = (topic: HotTopic) => {
+    if (out.length >= limit || !allowChannel(topic)) return;
+    const key = topic.title.toLowerCase().trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(topic);
+  };
+
+  if (user) push(user);
+  const relevantLive = query ? params.live.filter(matchesQuery) : params.live;
+  // Fallback topics are already narrowed by getDefaultHotTopics (tag or title).
+  // Do not run them through the same filter: a tag such as「AI 模型」often is not in the title.
+  for (const topic of [...relevantLive, ...params.fallback]) push(topic);
+
+  return out.sort((a, b) => b.recommendScore - a.recommendScore);
+}
+
+const GENERIC_RESEARCH_TOKENS = new Set([
+  "影响",
+  "最新",
+  "动态",
+  "关于",
+  "如何",
+  "什么",
+  "这个",
+  "我们",
+  "可以",
+  "进行",
+  "以及",
+  "对于",
+  "一个",
+  "没有",
+  "不是",
+  "就是",
+  "自己",
+  "今天",
+  "the",
+  "and",
+  "for",
+  "with",
+]);
+
+export function isResearchSnippetRelevant(
+  title: string,
+  snippet: string,
+  url: string | undefined,
+  topic: string
+): boolean {
+  const latin = (topic.toLowerCase().match(/[a-z0-9][a-z0-9.+-]{2,}/g) ?? []).filter(
+    (token) => !GENERIC_RESEARCH_TOKENS.has(token)
+  );
+  const chunks = topic.match(/[\u4e00-\u9fa5]{2,}/g) ?? [];
+  const longCjk: string[] = [];
+  const bigrams: string[] = [];
+  for (const chunk of chunks) {
+    if (chunk.length >= 3 && chunk.length <= 8 && !GENERIC_RESEARCH_TOKENS.has(chunk)) {
+      longCjk.push(chunk);
+    }
+    for (let size = 3; size <= 4; size++) {
+      for (let i = 0; i <= chunk.length - size; i++) {
+        const piece = chunk.slice(i, i + size);
+        if (!GENERIC_RESEARCH_TOKENS.has(piece)) longCjk.push(piece);
+      }
+    }
+    for (let i = 0; i <= chunk.length - 2; i++) {
+      const piece = chunk.slice(i, i + 2);
+      if (!GENERIC_RESEARCH_TOKENS.has(piece)) bigrams.push(piece);
+    }
+  }
+  if (latin.length === 0 && longCjk.length === 0 && bigrams.length === 0) {
+    return true;
+  }
+  const hay = `${title} ${snippet} ${url || ""}`.toLowerCase();
+  if (latin.some((token) => hay.includes(token))) return true;
+  if (longCjk.some((token) => hay.includes(token))) return true;
+  const bigramHits = new Set(bigrams.filter((token) => hay.includes(token)));
+  return bigramHits.size >= 2;
+}
+
+export function isPlaceholderIntel(item: Pick<IntelItem, "snippet">): boolean {
+  return /未从公开源直接匹配|可点击「Grok X 扒料」/.test(item.snippet);
+}
+
+const GENERIC_TOPIC_TOKENS = new Set([
+  "latest",
+  "models",
+  "model",
+  "changing",
+  "change",
+  "using",
+  "about",
+  "their",
+  "there",
+  "which",
+  "would",
+  "could",
+  "these",
+  "those",
+  "where",
+  "while",
+  "today",
+  "world",
+]);
+
+export function selectOnTopicIntel(items: IntelItem[], topic: string): IntelItem[] {
+  const needles = (topic.toLowerCase().match(/[a-z0-9][a-z0-9.+-]{4,}/g) ?? []).filter(
+    (token) => !GENERIC_TOPIC_TOKENS.has(token)
+  );
+  const uniqueNeedles = Array.from(new Set(needles));
+  return items.filter((item) => {
+    if (isPlaceholderIntel(item)) return false;
+    if (uniqueNeedles.length === 0) return true;
+    const hay = `${item.title} ${item.snippet} ${item.url || ""}`.toLowerCase();
+    return uniqueNeedles.some((needle) => hay.includes(needle));
+  });
+}
+
 export function buildAngleOptions(topicTitle: string): AngleOption[] {
-  const clean = topicTitle.trim() || "该主题";
+  const clean = clipTopicLabel(topicTitle.trim() || "该主题", 28);
   return [
     {
       id: "angle-praise",
       type: "praise",
       typeLabel: "推荐 看好",
-      title: `力挺与推荐 为什么「${clean.slice(0, 20)}」值得立刻关注`,
+      title: `力挺与推荐 为什么「${clean}」值得立刻关注`,
       description: `正面拆解核心突破与真实红利，把最值得用的点讲透。`,
     },
     {
       id: "angle-oppose",
       type: "oppose",
       typeLabel: "对立 质疑",
-      title: `反方泼冷水 拆穿「${clean.slice(0, 20)}」背后的隐患与泡沫`,
+      title: `反方泼冷水 拆穿「${clean}」背后的隐患与泡沫`,
       description: `站在多数人的对立面，指出大家忽略的硬伤、代价或风险。`,
     },
     {
       id: "angle-review",
       type: "review",
       typeLabel: "测评 对比 教程",
-      title: `深度实测与横向对比 把「${clean.slice(0, 20)}」拆明白`,
+      title: `深度实测与横向对比 把「${clean}」拆明白`,
       description: `拿真实数据、竞品表现或完整实操步骤做硬核拆解。`,
     },
     {
       id: "angle-life",
       type: "life",
       typeLabel: "结合生活 个人影响",
-      title: `落到普通人生活 「${clean.slice(0, 20)}」会怎么影响你我`,
+      title: `落到普通人生活 「${clean}」会怎么影响你我`,
       description: `不谈宏观空话，直接讲清对普通人工作、钱包和日常习惯的真实冲击。`,
     },
   ];
@@ -169,7 +396,7 @@ export function buildAngleOptions(topicTitle: string): AngleOption[] {
 export function buildDefaultFormatSuggestions(
   topicTitle: string
 ): FormatSuggestion[] {
-  const short = topicTitle.slice(0, 18) || "该主题";
+  const short = clipTopicLabel(topicTitle.trim() || "该主题", 24);
   return [
     {
       id: "fmt-news",
@@ -211,7 +438,8 @@ export function getDefaultHotTopics(query = ""): HotTopic[] {
       source: "OpenAI",
       channel: "english",
       url: "https://openai.com/news/",
-      heat: "推荐 96",
+      heat: "示例",
+      offline: true,
     },
     {
       id: "hot-chip-policy",
@@ -223,7 +451,8 @@ export function getDefaultHotTopics(query = ""): HotTopic[] {
       source: "Reuters Technology",
       channel: "english",
       url: "https://www.reuters.com/technology/",
-      heat: "推荐 94",
+      heat: "示例",
+      offline: true,
     },
     {
       id: "hot-x-grok-hot",
@@ -235,7 +464,8 @@ export function getDefaultHotTopics(query = ""): HotTopic[] {
       source: "X-Grok 热点",
       channel: "x-grok",
       url: "https://grok.com",
-      heat: "推荐 92",
+      heat: "示例",
+      offline: true,
     },
     {
       id: "hot-lmarena-rank",
@@ -247,7 +477,8 @@ export function getDefaultHotTopics(query = ""): HotTopic[] {
       source: "Artificial Analysis",
       channel: "leaderboards",
       url: "https://artificialanalysis.ai/",
-      heat: "推荐 90",
+      heat: "示例",
+      offline: true,
     },
     {
       id: "hot-stock-ai-capex",
@@ -259,7 +490,8 @@ export function getDefaultHotTopics(query = ""): HotTopic[] {
       source: "TechCrunch AI",
       channel: "english",
       url: "https://techcrunch.com/category/artificial-intelligence/",
-      heat: "推荐 89",
+      heat: "示例",
+      offline: true,
     },
     {
       id: "hot-betteropc",
@@ -271,7 +503,8 @@ export function getDefaultHotTopics(query = ""): HotTopic[] {
       source: "BetterOPC",
       channel: "chinese",
       url: "https://betteropc.com",
-      heat: "推荐 88",
+      heat: "示例",
+      offline: true,
     },
     {
       id: "hot-youtube-review",
@@ -283,7 +516,8 @@ export function getDefaultHotTopics(query = ""): HotTopic[] {
       source: "YouTube 科技",
       channel: "youtube",
       url: "https://www.youtube.com/results?search_query=AI+local+first+tools+review",
-      heat: "推荐 86",
+      heat: "示例",
+      offline: true,
     },
     {
       id: "hot-reddit-localllama",
@@ -295,7 +529,8 @@ export function getDefaultHotTopics(query = ""): HotTopic[] {
       source: "Reddit",
       channel: "reddit",
       url: "https://www.reddit.com/r/LocalLLaMA/",
-      heat: "推荐 85",
+      heat: "示例",
+      offline: true,
     },
     {
       id: "hot-verge-hardware",
@@ -307,7 +542,8 @@ export function getDefaultHotTopics(query = ""): HotTopic[] {
       source: "The Verge AI",
       channel: "english",
       url: "https://www.theverge.com/ai-artificial-intelligence",
-      heat: "推荐 83",
+      heat: "示例",
+      offline: true,
     },
   ];
 
@@ -321,20 +557,7 @@ export function getDefaultHotTopics(query = ""): HotTopic[] {
       t.source.toLowerCase().includes(q)
   );
   if (matched.length > 0) return matched;
-  return [
-    {
-      id: `hot-custom-${Date.now()}`,
-      title: `${query.trim()} 最新动态与深度追踪`,
-      zhSummary: `围绕「${query.trim()}」展开的热点选题，选中后由 AI 定制切入点并全网拉取正反观点与素材。`,
-      summary: `围绕「${query.trim()}」展开追踪`,
-      recommendScore: 90,
-      tag: query.trim(),
-      source: "关键词追踪",
-      channel: "chinese",
-      heat: "推荐 90",
-    },
-    ...sorted.slice(0, 5),
-  ];
+  return [buildQueryTopic(query)];
 }
 
 export function buildIntelPrompt(params: {
@@ -355,14 +578,58 @@ export function buildIntelPrompt(params: {
     "3. X (Twitter) 反方质疑 / 泼冷水观点",
     "4. Reddit 社区真实用户反馈与吐槽",
     "5. 可核查的数据数字、YouTube 视频或值得截真实图的页面链接",
+    "",
+    "请按下面的格式返回，方便粘贴回写作工具。每条之间空一行，没有真实链接就省略链接行，绝不要编造 URL：",
+    "1. [新闻资讯] 一句话标题",
+    "具体事实或观点",
+    "https://真实链接",
+    "",
+    "2. [X 反方] 一句话标题",
+    "反对意见",
+    "https://真实链接",
   ].join("\n");
 }
 
-function fillTemplate(template: string, vars: Record<string, string>): string {
+export function voiceRulesForAudience(
+  audience: "zh-CN" | "zh-TW" | "en" | undefined,
+  savedRules: string
+): string {
+  const saved = savedRules.trim();
+  const legacy =
+    !saved ||
+    saved === LEGACY_DEFAULT_VOICE_RULES.trim() ||
+    saved === DEFAULT_VOICE_RULES_ZH.trim() ||
+    /代笔一位|中文 X 科技博主/.test(saved);
+  const looksEnglish = /Write only what you have verified/.test(saved);
+  if (audience === "en") {
+    if (legacy || !looksEnglish) return DEFAULT_VOICE_RULES_EN;
+    return saved;
+  }
+  if (legacy || looksEnglish) return DEFAULT_VOICE_RULES_ZH;
+  return saved;
+}
+
+function fillPrompt(template: string, vars: Record<string, string>): string {
   return Object.entries(vars).reduce(
-    (out, [key, val]) => out.replaceAll(`{{${key}}}`, val),
+    (out, [key, value]) => out.replaceAll(`{{${key}}}`, value),
     template
   );
+}
+
+function buildEnglishLongformPrompt(input: {
+  topic: string;
+  angle: string;
+  modeName: string;
+  intel: string;
+  rules: string;
+}): string {
+  return fillPrompt(DRAFT_PROMPT_EN, {
+    VOICE_RULES_EN: input.rules,
+    TOPIC: input.topic,
+    ANGLE: input.angle,
+    MODE_NAME: input.modeName,
+    INTEL: input.intel,
+  });
 }
 
 export function buildDraftPrompt(params: {
@@ -372,9 +639,9 @@ export function buildDraftPrompt(params: {
   const { project, author } = params;
   const modeMeta = getContentModeMeta(project.mode);
   const topic =
-    project.activeTitle ||
     project.selectedHotTopic?.title ||
     project.topicKeyword ||
+    project.activeTitle ||
     "最新热点";
   const angle =
     project.selectedAngle ||
@@ -386,26 +653,13 @@ export function buildDraftPrompt(params: {
     "无额外素材，严格只写已知的真实公开事实，不要编造体验或数字。";
 
   const audience = project.targetAudience ?? "zh-CN";
-  const customRules = author.voiceRules?.trim();
-
+  const rules = voiceRulesForAudience(audience, author.voiceRules || "");
   if (audience === "en") {
-    return fillTemplate(DRAFT_PROMPT_EN, {
-      VOICE_RULES_EN: ENGLISH_VOICE_RULES,
-      TOPIC: topic,
-      ANGLE: angle,
-      MODE_NAME: modeMeta.name,
-      INTEL: intel,
-    });
+    return buildEnglishLongformPrompt({ topic, angle, modeName: modeMeta.name, intel, rules });
   }
-
-  const zhVoice =
-    customRules && customRules !== DEFAULT_VOICE_RULES.trim()
-      ? `${CHINESE_VOICE_RULES}\n\n【补充个人风格】\n${customRules}`
-      : CHINESE_VOICE_RULES;
-
-  return fillTemplate(DRAFT_PROMPT_ZH, {
+  return fillPrompt(DRAFT_PROMPT_ZH, {
     SCRIPT_RULE: scriptRuleFor(audience === "zh-TW" ? "zh-TW" : "zh-CN"),
-    VOICE_RULES_ZH: zhVoice,
+    VOICE_RULES_ZH: rules,
     TOPIC: topic,
     ANGLE: angle,
     MODE_NAME: modeMeta.name,
@@ -413,192 +667,814 @@ export function buildDraftPrompt(params: {
   });
 }
 
-function extractParagraphBlock(raw: unknown): {
-  text: string;
-  zhGloss?: string;
-  imageCaption?: string;
-} {
-  if (typeof raw === "string") {
-    return { text: sanitizeVoiceText(raw) };
-  }
-  if (raw && typeof raw === "object") {
-    const obj = raw as {
-      paragraphs?: Array<{
-        en?: string;
-        text?: string;
-        zhGloss?: string;
-        imageMarker?: string;
-        imageCaption?: string;
-      }>;
-    };
-    if (Array.isArray(obj.paragraphs)) {
-      const bodyLines: string[] = [];
-      const glossLines: string[] = [];
-      let firstCaption: string | undefined;
-      for (const p of obj.paragraphs) {
-        const body = sanitizeVoiceText(String(p.en ?? p.text ?? ""));
-        if (body) bodyLines.push(body);
-        if (p.imageMarker?.trim()) {
-          bodyLines.push(p.imageMarker.trim());
-        }
-        if (p.zhGloss?.trim()) {
-          glossLines.push(sanitizeVoiceText(p.zhGloss));
-        }
-        if (!firstCaption && p.imageCaption?.trim()) {
-          firstCaption = sanitizeVoiceText(p.imageCaption);
-        }
-      }
-      return {
-        text: bodyLines.join("\n\n"),
-        zhGloss: glossLines.length > 0 ? glossLines.join("\n") : undefined,
-        imageCaption: firstCaption,
-      };
-    }
-  }
-  return { text: "" };
+export interface DraftParseSuccess {
+  ok: true;
+  draft: GeneratedDraftPayload;
 }
 
-export function parseDraftFromAIResponse(
-  raw: string
-): GeneratedDraftPayload | null {
+export interface DraftParseFailure {
+  ok: false;
+  raw: string;
+  reason: string;
+}
+
+export type DraftParseResult = DraftParseSuccess | DraftParseFailure;
+
+/** Long-form generation often exceeds 45s. Two minutes leaves room for a 1500–2500 character article. */
+export const AI_GENERATE_TIMEOUT_MS = 120_000;
+
+export function isCompleteParsedDraft(draft: GeneratedDraftPayload): boolean {
+  const title = draft.activeTitle.trim();
+  if (!title || title === "未命名草稿") return false;
+  if (!draft.intro.trim() || !draft.cta.trim()) return false;
+  const filled = draft.sections.filter((section) => section.content.trim().length > 0);
+  return filled.length >= 3 && filled.length <= 8;
+}
+
+export function alignDraftSources<T extends { firstReplyLinks?: string[] }>(
+  draft: T,
+  brief: string
+): T {
+  const allowed = [...brief.matchAll(/https?:\/\/[^\s"'<>)\]]+/g)].map((match) =>
+    match[0].replace(/[.,，。]+$/, "")
+  );
+  const kept: string[] = [];
+  for (const raw of draft.firstReplyLinks ?? []) {
+    const url = raw.trim();
+    if (!/^https?:\/\//i.test(url)) continue;
+    const listed = allowed.length === 0 || allowed.some((item) => item === url || url.startsWith(item) || item.startsWith(url));
+    if (!listed || kept.includes(url)) continue;
+    kept.push(url);
+    if (kept.length >= 3) break;
+  }
+  return { ...draft, firstReplyLinks: kept };
+}
+
+export function stripAuthorGloss(draft: GeneratedDraftPayload): GeneratedDraftPayload {
+  const drop = (paragraphs?: DraftParagraph[]) =>
+    paragraphs?.map((paragraph) => ({ ...paragraph, zhGloss: undefined }));
+  return {
+    ...draft,
+    titleZhGloss: undefined,
+    introZhGloss: undefined,
+    ctaZhGloss: undefined,
+    introParagraphs: drop(draft.introParagraphs),
+    ctaParagraphs: drop(draft.ctaParagraphs),
+    sections: draft.sections.map((section) => ({
+      ...section,
+      zhGloss: undefined,
+      headingZhGloss: undefined,
+      paragraphs: drop(section.paragraphs),
+    })),
+  };
+}
+
+export function parseDraftFromAIResponse(raw: string): DraftParseResult {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  const jsonMatch =
-    trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ??
-    trimmed.match(/\{[\s\S]*\}/)?.[0];
-
-  if (jsonMatch) {
-    try {
-      const parsed = JSON.parse(jsonMatch) as Record<string, unknown>;
-      const rawSections = Array.isArray(parsed.sections) ? parsed.sections : [];
-      if (parsed && (parsed.activeTitle || rawSections.length > 0)) {
-        const sections = rawSections
-          .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
-          .map((s) => {
-            const paraBlock = Array.isArray(s.paragraphs)
-              ? extractParagraphBlock({ paragraphs: s.paragraphs })
-              : {
-                  text: sanitizeVoiceText(String(s.content || "")),
-                  zhGloss: s.contentZhGloss
-                    ? sanitizeVoiceText(String(s.contentZhGloss))
-                    : undefined,
-                  imageCaption: s.imageCaption
-                    ? sanitizeVoiceText(String(s.imageCaption))
-                    : undefined,
-                };
-            return {
-              heading: sanitizeVoiceText(String(s.heading || "")),
-              headingZhGloss: s.headingZhGloss
-                ? sanitizeVoiceText(String(s.headingZhGloss))
-                : undefined,
-              content: paraBlock.text,
-              contentZhGloss: paraBlock.zhGloss,
-              imageCaption:
-                paraBlock.imageCaption ||
-                (s.imageCaption ? sanitizeVoiceText(String(s.imageCaption)) : undefined),
-            };
-          })
-          .filter((s) => s.heading || s.content);
-
-        const titleCandidates = Array.isArray(parsed.titleCandidates)
-          ? parsed.titleCandidates
-              .map((t) => sanitizeVoiceText(String(t)))
-              .filter(Boolean)
-          : [];
-        const activeTitle = sanitizeVoiceText(
-          String(parsed.activeTitle || titleCandidates[0] || "未命名草稿")
-        );
-
-        const introBlock = extractParagraphBlock(parsed.intro);
-        const ctaBlock = extractParagraphBlock(parsed.cta);
-
-        const sourceUrls = Array.isArray(parsed.sources)
-          ? (parsed.sources as Array<{ url?: string }>)
-              .map((s) => String(s?.url || "").trim())
-              .filter(Boolean)
-          : [];
-        const replyLinks = Array.isArray(parsed.firstReplyLinks)
-          ? parsed.firstReplyLinks.map(String).filter(Boolean)
-          : [];
-        const mergedLinks = Array.from(new Set([...replyLinks, ...sourceUrls]));
-
-        return {
-          titleCandidates:
-            titleCandidates.length > 0 ? titleCandidates : [activeTitle],
-          activeTitle,
-          titleZhGloss: parsed.titleZhGloss
-            ? sanitizeVoiceText(String(parsed.titleZhGloss))
-            : undefined,
-          intro: introBlock.text,
-          introZhGloss: introBlock.zhGloss,
-          sections:
-            sections.length > 0
-              ? sections
-              : [{ heading: "", content: sanitizeVoiceText(trimmed) }],
-          cta: ctaBlock.text,
-          ctaZhGloss: ctaBlock.zhGloss,
-          firstReplyLinks: mergedLinks,
-          coverTitle: parsed.coverTitle
-            ? sanitizeVoiceText(String(parsed.coverTitle))
-            : undefined,
-          coverSubtitle: parsed.coverSubtitle
-            ? sanitizeVoiceText(String(parsed.coverSubtitle))
-            : undefined,
-        };
-      }
-    } catch {
-      // fall through
-    }
+  if (!trimmed) {
+    return { ok: false, raw, reason: "内容为空，未写入文稿。" };
   }
 
-  const lines = trimmed.split(/\r?\n/);
-  let activeTitle = "未命名草稿";
-  const introLines: string[] = [];
-  const sections: Array<{ heading: string; content: string }> = [];
-  let currentSection: { heading: string; lines: string[] } | null = null;
-
-  for (const line of lines) {
-    const h1 = line.match(/^#\s+(.+)/);
-    const h2 = line.match(/^#{2,3}\s+(.+)/);
-    if (h1 && activeTitle === "未命名草稿") {
-      activeTitle = sanitizeVoiceText(h1[1]);
-      continue;
-    }
-    if (h2) {
-      if (currentSection) {
-        sections.push({
-          heading: sanitizeVoiceText(currentSection.heading),
-          content: sanitizeVoiceText(currentSection.lines.join("\n")),
-        });
-      }
-      currentSection = { heading: h2[1].trim(), lines: [] };
-      continue;
-    }
-    if (currentSection) {
-      currentSection.lines.push(line);
-    } else if (line.trim()) {
-      introLines.push(line.trim());
-    }
+  const fromJson = parseDraftJson(trimmed);
+  if (fromJson && isCompleteParsedDraft(fromJson)) {
+    return { ok: true, draft: fromJson };
   }
-  if (currentSection) {
-    sections.push({
-      heading: sanitizeVoiceText(currentSection.heading),
-      content: sanitizeVoiceText(currentSection.lines.join("\n")),
-    });
+
+  const labeled = parseLabeledDraft(trimmed);
+  if (labeled && isCompleteParsedDraft(labeled)) {
+    return { ok: true, draft: labeled };
   }
 
   return {
-    titleCandidates: [activeTitle],
-    activeTitle,
-    intro: sanitizeVoiceText(introLines.join("\n")),
-    sections:
-      sections.length > 0
-        ? sections
-        : [{ heading: "", content: sanitizeVoiceText(trimmed) }],
-    cta: "",
-    firstReplyLinks: [],
+    ok: false,
+    raw: trimmed,
+    reason: "解析不完整：没有可用的正文段落。原文已保留，未覆盖当前稿。",
   };
+}
+
+export function httpStatusForDraftParse(result: DraftParseResult): 200 | 502 {
+  return result.ok ? 200 : 502;
+}
+
+function stripJsonNoise(text: string): string {
+  return normalizeTypographicJson(text.replace(/^\uFEFF/, "")).replace(/,\s*([}\]])/g, "$1");
+}
+
+/** Turn curly quotes into JSON quotes. Quotes inside a value are escaped. */
+function normalizeTypographicJson(text: string): string {
+  let out = "";
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) {
+        out += ch;
+        esc = false;
+        continue;
+      }
+      if (ch === "\\") {
+        out += ch;
+        esc = true;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = false;
+        out += ch;
+        continue;
+      }
+      if (ch === "“" || ch === "”" || ch === "‘" || ch === "’") {
+        let j = i + 1;
+        while (j < text.length && /\s/.test(text[j])) j += 1;
+        const next = text[j] ?? "";
+        const closes = (ch === "”" || ch === "’") && /[,}\]:]/.test(next);
+        if (closes) {
+          inStr = false;
+          out += '"';
+        } else {
+          out += '\\"';
+        }
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "“" || ch === "”" || ch === "‘" || ch === "’") {
+      inStr = true;
+      out += '"';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function extractBalanced(source: string, open: "{" | "["): string | null {
+  const close = open === "{" ? "}" : "]";
+  const start = source.indexOf(open);
+  if (start < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === open) depth += 1;
+    else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+function jsonChunks(raw: string): string[] {
+  const chunks: string[] = [];
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRe.exec(raw)) !== null) {
+    chunks.push(match[1]);
+  }
+  chunks.push(raw);
+  return chunks;
+}
+
+function asCleanText(value: unknown): string {
+  return String(value ?? "").trim();
+}
+
+function readParagraphBlock(
+  value: unknown,
+  idPrefix: string
+): {
+  text: string;
+  gloss?: string;
+  imageCaption?: string;
+  paragraphs: DraftParagraph[];
+} {
+  if (typeof value === "string" || value == null) {
+    const text = asCleanText(value);
+    return {
+      text,
+      paragraphs: text ? [{ id: `${idPrefix}-1`, text }] : [],
+    };
+  }
+  if (typeof value !== "object") return { text: "", paragraphs: [] };
+  const obj = value as Record<string, unknown>;
+  const rows = Array.isArray(obj.paragraphs) ? obj.paragraphs : null;
+  if (!rows) {
+    const text = asCleanText(obj.en ?? obj.text ?? obj.content ?? "");
+    const gloss = asCleanText(obj.zhGloss);
+    return {
+      text,
+      gloss: gloss || undefined,
+      imageCaption: obj.imageCaption ? asCleanText(obj.imageCaption) : undefined,
+      paragraphs: text
+        ? [{ id: asCleanText(obj.id) || `${idPrefix}-1`, text, zhGloss: gloss || undefined }]
+        : [],
+    };
+  }
+  const paragraphs: DraftParagraph[] = [];
+  rows.forEach((row, index) => {
+    if (!row || typeof row !== "object") return;
+    const item = row as Record<string, unknown>;
+    const text = asCleanText(item.en ?? item.text ?? item.content ?? "");
+    if (!text) return;
+    const gloss = asCleanText(item.zhGloss);
+    paragraphs.push({
+      id: asCleanText(item.id) || `${idPrefix}-${index + 1}`,
+      text,
+      zhGloss: gloss || undefined,
+      imageCaption: item.imageCaption ? asCleanText(item.imageCaption) : undefined,
+    });
+  });
+  return {
+    text: paragraphs.map((paragraph) => paragraph.text).join("\n\n"),
+    gloss: paragraphs.map((paragraph) => paragraph.zhGloss).filter(Boolean).join("\n") || undefined,
+    imageCaption: paragraphs.find((paragraph) => paragraph.imageCaption)?.imageCaption,
+    paragraphs,
+  };
+}
+
+function normalizeDraftRecord(
+  parsed: Record<string, unknown>
+): GeneratedDraftPayload | null {
+  const sectionSource = Array.isArray(parsed.sections) ? parsed.sections : [];
+  const sections = sectionSource
+    .map((row, index) => {
+      if (!row || typeof row !== "object") return null;
+      const item = row as Record<string, unknown>;
+      const heading = asCleanText(item.heading ?? item.title ?? "");
+      const block = Array.isArray(item.paragraphs)
+        ? readParagraphBlock({ paragraphs: item.paragraphs }, `p-s${index + 1}`)
+        : readParagraphBlock(item.content ?? item.body ?? item.text ?? "", `p-s${index + 1}`);
+      if (!heading && !block.text) return null;
+      const headingZhGloss = asCleanText(item.headingZhGloss);
+      return {
+        heading,
+        headingZhGloss: headingZhGloss || undefined,
+        content: block.text,
+        imageCaption: block.imageCaption || (item.imageCaption ? asCleanText(item.imageCaption) : undefined),
+        zhGloss: block.gloss || asCleanText(item.zhGloss) || undefined,
+        paragraphs: block.paragraphs,
+      };
+    })
+    .filter((row): row is NonNullable<typeof row> => Boolean(row));
+
+  const candidateSource = Array.isArray(parsed.titleCandidates)
+    ? parsed.titleCandidates
+    : Array.isArray(parsed.candidates)
+    ? parsed.candidates
+    : [];
+  const titleCandidates = candidateSource.map((item) => asCleanText(item)).filter(Boolean);
+  const activeTitle = asCleanText(parsed.activeTitle ?? parsed.title ?? titleCandidates[0] ?? "");
+  const introBlock = readParagraphBlock(parsed.intro ?? parsed.introduction ?? "", "p-intro");
+  const ctaBlock = readParagraphBlock(parsed.cta ?? parsed.ending ?? parsed.conclusion ?? "", "p-cta");
+  if (!activeTitle && sections.length === 0 && !introBlock.text && !ctaBlock.text) return null;
+
+  const sourceRows = Array.isArray(parsed.sources) ? parsed.sources : [];
+  const sourceLinks = sourceRows
+    .map((row) => {
+      if (!row || typeof row !== "object") return "";
+      return asCleanText((row as { url?: unknown }).url);
+    })
+    .filter((item) => /^https?:\/\//i.test(item));
+  const linkSource = Array.isArray(parsed.firstReplyLinks)
+    ? parsed.firstReplyLinks
+    : Array.isArray(parsed.links)
+    ? parsed.links
+    : [];
+  const replyLinks = linkSource
+    .map((item) => String(item).trim())
+    .filter((item) => /^https?:\/\//i.test(item));
+  const hasSources = Array.isArray(parsed.sources);
+  const firstReplyLinks = hasSources ? sourceLinks : replyLinks;
+  const title = activeTitle || titleCandidates[0] || "未命名草稿";
+  const gloss = (value: unknown) => {
+    const text = asCleanText(value);
+    return text || undefined;
+  };
+
+  return {
+    titleCandidates: titleCandidates.length > 0 ? titleCandidates : [title],
+    activeTitle: title,
+    titleZhGloss: gloss(parsed.titleZhGloss),
+    intro: introBlock.text,
+    introZhGloss: introBlock.gloss || gloss(parsed.introZhGloss),
+    introParagraphs: introBlock.paragraphs,
+    sections,
+    cta: ctaBlock.text,
+    ctaZhGloss: ctaBlock.gloss || gloss(parsed.ctaZhGloss),
+    ctaParagraphs: ctaBlock.paragraphs,
+    firstReplyLinks,
+    coverTitle: parsed.coverTitle ? asCleanText(parsed.coverTitle) : undefined,
+    coverSubtitle: parsed.coverSubtitle ? asCleanText(parsed.coverSubtitle) : undefined,
+  };
+}
+
+function parseDraftJson(raw: string): GeneratedDraftPayload | null {
+  for (const chunk of jsonChunks(raw)) {
+    const objectText = extractBalanced(stripJsonNoise(chunk), "{");
+    if (!objectText) continue;
+    try {
+      const parsed = JSON.parse(objectText) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      const draft = normalizeDraftRecord(parsed as Record<string, unknown>);
+      if (draft && (draft.activeTitle !== "未命名草稿" || draft.sections.some((s) => s.heading || s.content))) {
+        return draft;
+      }
+    } catch {
+      // try the next chunk
+    }
+  }
+  return null;
+}
+
+type DraftField =
+  | "pre"
+  | "candidates"
+  | "intro"
+  | "cta"
+  | "coverTitle"
+  | "coverSubtitle"
+  | "links"
+  | "section"
+  | "paraGloss"
+  | "titleGloss"
+  | "headingGloss";
+
+const DRAFT_LABELS: Record<string, DraftField | "title"> = {
+  标题: "title",
+  主标题: "title",
+  备选标题: "candidates",
+  标题候选: "candidates",
+  引言: "intro",
+  开头: "intro",
+  结尾: "cta",
+  结论: "cta",
+  封面标题: "coverTitle",
+  封面副标题: "coverSubtitle",
+  参考链接: "links",
+  首评链接: "links",
+  小标题: "section",
+  章节: "section",
+  "Alternative titles": "candidates",
+  "Cover subtitle": "coverSubtitle",
+  "Cover title": "coverTitle",
+  Title: "title",
+  Headline: "title",
+  Intro: "intro",
+  Lede: "intro",
+  Ending: "cta",
+  Sources: "links",
+  References: "links",
+  zhGloss: "paraGloss",
+  Gloss: "paraGloss",
+  概要: "paraGloss",
+  中文概要: "paraGloss",
+  段落概要: "paraGloss",
+  titleZhGloss: "titleGloss",
+  "Title gloss": "titleGloss",
+  标题概要: "titleGloss",
+  headingZhGloss: "headingGloss",
+  "Heading gloss": "headingGloss",
+  章节概要: "headingGloss",
+};
+
+const DRAFT_LABEL_KEYS = Object.keys(DRAFT_LABELS).sort(
+  (a, b) => b.length - a.length
+);
+
+function matchDraftLabel(line: string): { key: string; rest: string } | null {
+  const trimmed = line.trim();
+  const lower = trimmed.toLowerCase();
+  for (const key of DRAFT_LABEL_KEYS) {
+    const keyLower = key.toLowerCase();
+    if (
+      lower === keyLower ||
+      lower.startsWith(`${keyLower}:`) ||
+      lower.startsWith(`${keyLower}：`)
+    ) {
+      return {
+        key,
+        rest: trimmed.slice(key.length).replace(/^[\s:：]+/, ""),
+      };
+    }
+  }
+  return null;
+}
+
+function preprocessDraftText(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/[﹕︰]/g, "：");
+  return normalized
+    .split("\n")
+    .flatMap((line) => splitLabelLine(line))
+    .join("\n");
+}
+
+function splitLabelLine(line: string): string[] {
+  const hits: Array<{ index: number; key: string }> = [];
+  for (const key of DRAFT_LABEL_KEYS) {
+    let from = 0;
+    while (from <= line.length - key.length) {
+      const idx = line.indexOf(key, from);
+      if (idx < 0) break;
+      const after = line.slice(idx + key.length);
+      const insideLonger = DRAFT_LABEL_KEYS.some(
+        (other) =>
+          other.length > key.length &&
+          other.endsWith(key) &&
+          idx >= other.length - key.length &&
+          line.slice(idx - (other.length - key.length), idx + key.length) === other
+      );
+      if (!insideLonger && (/^\s*[:：]/.test(after) || after.trim() === "")) {
+        hits.push({ index: idx, key });
+      }
+      from = idx + key.length;
+    }
+  }
+  if (hits.length === 0) return [line];
+  hits.sort((a, b) => a.index - b.index || b.key.length - a.key.length);
+  const picked: Array<{ index: number; key: string }> = [];
+  for (const hit of hits) {
+    const prev = picked[picked.length - 1];
+    if (prev && hit.index < prev.index + prev.key.length) continue;
+    picked.push(hit);
+  }
+  if (picked.length === 1 && picked[0].index === 0) return [line];
+  const parts: string[] = [];
+  if (picked[0].index > 0) parts.push(line.slice(0, picked[0].index).trimEnd());
+  for (let i = 0; i < picked.length; i++) {
+    const start = picked[i].index;
+    const end = i + 1 < picked.length ? picked[i + 1].index : line.length;
+    const part = line.slice(start, end).trim();
+    if (part) parts.push(part);
+  }
+  return parts.length > 0 ? parts : [line];
+}
+
+function paragraphsFromLabeledLines(
+  lines: string[],
+  idPrefix: string
+): { text: string; gloss?: string; paragraphs: DraftParagraph[] } {
+  const paragraphs: DraftParagraph[] = [];
+  let buf: string[] = [];
+  let pendingGloss: string | undefined;
+  const flush = (gloss?: string) => {
+    const text = buf.join("\n").trim();
+    buf = [];
+    if (!text) return;
+    paragraphs.push({
+      id: `${idPrefix}-${paragraphs.length + 1}`,
+      text,
+      zhGloss: gloss || pendingGloss,
+    });
+    pendingGloss = undefined;
+  };
+  for (const line of lines) {
+    if (line.startsWith("\0GLOSS:")) {
+      const gloss = line.slice("\0GLOSS:".length).trim();
+      if (buf.some((item) => item.trim())) flush(gloss);
+      else if (paragraphs.length > 0) {
+        const last = paragraphs[paragraphs.length - 1];
+        last.zhGloss = last.zhGloss ? `${last.zhGloss}\n${gloss}` : gloss;
+      } else pendingGloss = gloss;
+      continue;
+    }
+    buf.push(line);
+  }
+  flush();
+  return {
+    text: paragraphs.map((paragraph) => paragraph.text).join("\n\n"),
+    gloss: paragraphs.map((paragraph) => paragraph.zhGloss).filter(Boolean).join("\n") || undefined,
+    paragraphs,
+  };
+}
+
+function parseLabeledDraft(raw: string): GeneratedDraftPayload | null {
+  const lines = preprocessDraftText(raw).split("\n");
+  let title = "";
+  const candidates: string[] = [];
+  const intro: string[] = [];
+  const cta: string[] = [];
+  const coverTitle: string[] = [];
+  const coverSubtitle: string[] = [];
+  const links: string[] = [];
+  const sections: Array<{ heading: string; headingZhGloss?: string; lines: string[] }> = [];
+  let titleZhGloss = "";
+  let section: { heading: string; headingZhGloss?: string; lines: string[] } | null = null;
+  let field: DraftField = "pre";
+  let sawStructure = false;
+
+  const flushSection = () => {
+    if (!section) return;
+    sections.push({
+      heading: section.heading.trim(),
+      headingZhGloss: section.headingZhGloss,
+      lines: section.lines,
+    });
+    section = null;
+  };
+
+  const pushLoose = (bucket: string[], line: string) => {
+    bucket.push(line);
+  };
+
+  for (const line of lines) {
+    const heading = line.match(/^(#{1,3})\s+(.+?)\s*$/);
+    const englishLabel = matchDraftLabel(line);
+    const labelMatch = englishLabel
+      ? null
+      : line.match(/^([^:：]{1,12})\s*[:：]\s*(.*)$/);
+    const labelKey = englishLabel?.key || (labelMatch ? labelMatch[1].trim() : "");
+    const mapped = englishLabel
+      ? DRAFT_LABELS[englishLabel.key]
+      : DRAFT_LABELS[labelKey];
+
+    if (heading) {
+      const level = heading[1].length;
+      const text = heading[2].trim();
+      if (level === 1 && !title) {
+        title = text;
+        field = "intro";
+        sawStructure = true;
+        continue;
+      }
+      flushSection();
+      section = { heading: text, lines: [] };
+      field = "section";
+      sawStructure = true;
+      continue;
+    }
+
+    if (mapped) {
+      sawStructure = true;
+      const rest = (englishLabel?.rest || labelMatch?.[2] || "").trim();
+      if (mapped === "title") {
+        if (rest) title = rest;
+        field = "pre";
+        continue;
+      }
+      if (mapped === "titleGloss") {
+        if (rest) titleZhGloss = rest;
+        continue;
+      }
+      if (mapped === "headingGloss") {
+        if (section && rest) section.headingZhGloss = rest;
+        continue;
+      }
+      if (mapped === "paraGloss") {
+        const marker = `\0GLOSS:${rest}`;
+        if (field === "intro") intro.push(marker);
+        else if (field === "cta") cta.push(marker);
+        else if (field === "section" && section) section.lines.push(marker);
+        continue;
+      }
+      if (mapped === "section") {
+        flushSection();
+        section = { heading: rest, lines: [] };
+        field = "section";
+        continue;
+      }
+      if (mapped === "candidates") {
+        field = "candidates";
+        if (rest) candidates.push(rest.replace(/^[-*•]\s*/, ""));
+        continue;
+      }
+      if (mapped === "intro") {
+        flushSection();
+        field = "intro";
+        if (rest) intro.push(rest);
+        continue;
+      }
+      if (mapped === "cta") {
+        flushSection();
+        field = "cta";
+        if (rest) cta.push(rest);
+        continue;
+      }
+      if (mapped === "coverTitle") {
+        field = "coverTitle";
+        if (rest) coverTitle.push(rest);
+        continue;
+      }
+      if (mapped === "coverSubtitle") {
+        field = "coverSubtitle";
+        if (rest) coverSubtitle.push(rest);
+        continue;
+      }
+      field = "links";
+      const inlineUrl = rest.match(/https?:\/\/\S+/);
+      if (inlineUrl) links.push(inlineUrl[0].replace(/[),，。]+$/, ""));
+      continue;
+    }
+
+    const bullet = line.match(/^\s*(?:[-*•]|\d+[.)])\s+(.+)/);
+    if (field === "candidates") {
+      const text = (bullet?.[1] || line).trim();
+      if (text) candidates.push(text);
+      continue;
+    }
+    if (field === "links") {
+      const url = line.match(/https?:\/\/\S+/);
+      if (url) links.push(url[0].replace(/[),，。]+$/, ""));
+      continue;
+    }
+    if (field === "intro") {
+      pushLoose(intro, line);
+      continue;
+    }
+    if (field === "cta") {
+      pushLoose(cta, line);
+      continue;
+    }
+    if (field === "coverTitle") {
+      if (line.trim()) coverTitle.push(line.trim());
+      continue;
+    }
+    if (field === "coverSubtitle") {
+      if (line.trim()) coverSubtitle.push(line.trim());
+      continue;
+    }
+    if (field === "section" && section) {
+      section.lines.push(line);
+    }
+  }
+  flushSection();
+
+  if (!sawStructure) return null;
+  const activeTitle = (title || candidates[0] || "").trim();
+  const cleanedCandidates = [activeTitle, ...candidates.map((item) => item.trim())]
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const uniqueCandidates = Array.from(new Set(cleanedCandidates));
+  if (!activeTitle && uniqueCandidates.length === 0 && sections.length === 0 && intro.join("").trim() === "") {
+    return null;
+  }
+  const introBlock = paragraphsFromLabeledLines(intro, "p-intro");
+  const ctaBlock = paragraphsFromLabeledLines(cta, "p-cta");
+  const usableSections = sections
+    .map((item, index) => {
+      const block = paragraphsFromLabeledLines(item.lines, `p-s${index + 1}`);
+      return {
+        heading: item.heading,
+        headingZhGloss: item.headingZhGloss,
+        content: block.text,
+        zhGloss: block.gloss,
+        paragraphs: block.paragraphs,
+      };
+    })
+    .filter((section) => section.content.trim().length > 0);
+  if (usableSections.length === 0) return null;
+  const finalTitle = activeTitle || uniqueCandidates[0] || "未命名草稿";
+  return {
+    titleCandidates: uniqueCandidates.length > 0 ? uniqueCandidates : [finalTitle],
+    activeTitle: finalTitle,
+    titleZhGloss: titleZhGloss.trim() || undefined,
+    intro: introBlock.text,
+    introZhGloss: introBlock.gloss,
+    introParagraphs: introBlock.paragraphs,
+    sections: usableSections,
+    cta: ctaBlock.text,
+    ctaZhGloss: ctaBlock.gloss,
+    ctaParagraphs: ctaBlock.paragraphs,
+    firstReplyLinks: Array.from(new Set(links)),
+    coverTitle: coverTitle.length ? coverTitle.join(" ").trim() : undefined,
+    coverSubtitle: coverSubtitle.length ? coverSubtitle.join(" ").trim() : undefined,
+  };
+}
+
+const INTEL_SOURCE_MAP: Record<string, IntelItem["source"]> = {
+  新闻资讯: "新闻资讯",
+  新闻: "新闻资讯",
+  原文: "新闻资讯",
+  "Hacker News": "Hacker News",
+  HN: "Hacker News",
+  GitHub: "GitHub",
+  Reddit: "Reddit",
+  YouTube: "YouTube",
+  "X 正方": "X 正方",
+  正方: "X 正方",
+  "X 反方": "X 反方",
+  反方: "X 反方",
+  数据资料: "数据资料",
+  数据: "数据资料",
+  网页剪藏: "网页剪藏",
+  "AI 整理": "AI 整理",
+};
+
+export function parseIntelFromAIResponse(raw: string): IntelItem[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  for (const chunk of jsonChunks(trimmed)) {
+    const arrayText = extractBalanced(stripJsonNoise(chunk), "[");
+    if (!arrayText) continue;
+    try {
+      const parsed = JSON.parse(arrayText) as unknown;
+      if (!Array.isArray(parsed)) continue;
+      const items = parsed
+        .map((row, idx) => intelFromRecord(row, idx))
+        .filter((item): item is IntelItem => Boolean(item));
+      if (items.length > 0) return items;
+    } catch {
+      // fall through to plain text
+    }
+  }
+
+  const blocks = trimmed
+    .split(/\n\s*\n+/)
+    .map((block) => block.trim())
+    .filter(Boolean);
+  const pieces = blocks.length > 1 ? blocks : splitNumberedIntel(trimmed);
+  return pieces
+    .map((block, idx) => intelFromBlock(block, idx))
+    .filter((item): item is IntelItem => Boolean(item));
+}
+
+function splitNumberedIntel(raw: string): string[] {
+  const parts = raw
+    .split(/\n(?=\s*\d+[.)]\s+)/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length > 1 ? parts : [raw];
+}
+
+function intelFromRecord(row: unknown, idx: number): IntelItem | null {
+  if (!row || typeof row !== "object") return null;
+  const item = row as Record<string, unknown>;
+  const title = String(item.title || item.heading || "").replace(/·/g, " ").trim();
+  const snippet = String(item.snippet || item.content || item.summary || "")
+    .replace(/·/g, " ")
+    .trim();
+  if (!title && !snippet) return null;
+  const url = String(item.url || item.link || "").trim();
+  const source = resolveIntelSource(String(item.source || item.kind || ""));
+  return {
+    id: `intel-paste-${idx + 1}`,
+    source,
+    title: title || snippet.slice(0, 42),
+    snippet: snippet || title,
+    url: /^https?:\/\//i.test(url) ? url : undefined,
+    selected: true,
+  };
+}
+
+function intelFromBlock(block: string, idx: number): IntelItem | null {
+  const lines = block
+    .split(/\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+  let source: IntelItem["source"] = "网页剪藏";
+  let first = lines[0].replace(/^\d+[.)]\s*/, "").replace(/^[-*•]\s*/, "");
+  const tagged = first.match(/^[\[【]([^\]】]+)[\]】]\s*(.*)$/);
+  if (tagged) {
+    source = resolveIntelSource(tagged[1]);
+    first = tagged[2].trim() || first;
+  }
+  const urlLine = lines.find((line) => /https?:\/\//i.test(line));
+  const url = urlLine?.match(/https?:\/\/\S+/)?.[0].replace(/[),，。]+$/, "");
+  const snippet = lines
+    .slice(1)
+    .filter((line) => line !== urlLine)
+    .join("\n")
+    .replace(/·/g, " ")
+    .trim();
+  const title = first.replace(/·/g, " ").trim();
+  if (!title && !snippet) return null;
+  return {
+    id: `intel-paste-${idx + 1}`,
+    source,
+    title: title || snippet.slice(0, 42),
+    snippet: snippet || title,
+    url,
+    selected: true,
+  };
+}
+
+function resolveIntelSource(raw: string): IntelItem["source"] {
+  const key = raw.trim();
+  if (INTEL_SOURCE_MAP[key]) return INTEL_SOURCE_MAP[key];
+  if (/反/.test(key)) return "X 反方";
+  if (/正/.test(key)) return "X 正方";
+  if (/reddit/i.test(key)) return "Reddit";
+  if (/youtube/i.test(key)) return "YouTube";
+  return "网页剪藏";
 }
 
 export function compileIntelToReference(items: IntelItem[]): string {
@@ -620,25 +1496,33 @@ export function buildAutoFilledDraft(
   const hot = project.selectedHotTopic;
   const rawTopic = hot?.title || project.topicKeyword || "最新热点追踪";
   const hasZhInRaw = /[\u4e00-\u9fa5]/.test(rawTopic);
-  const zhCore = (
-    hot?.zhSummary && /[\u4e00-\u9fa5]/.test(hot.zhSummary)
+  const summaryCore =
+    hot?.zhSummary &&
+    /[\u4e00-\u9fa5]/.test(hot.zhSummary) &&
+    !INSTRUCTIONAL_SUMMARY.test(hot.zhSummary)
       ? hot.zhSummary.split(/[。！？]/)[0]
+      : "";
+  const zhCore = (
+    summaryCore
+      ? summaryCore
       : hasZhInRaw
       ? rawTopic
-      : `关于「${rawTopic.slice(0, 36)}」的最新一线动态`
+      : `关于「${clipTopicLabel(rawTopic, 36)}」的最新一线动态`
   )
     .replace(/^英文一手热点（[^）]+）：/, "")
     .replace(/^中文热点快讯（[^）]+）：/, "")
     .replace(/·/g, " ")
     .trim();
 
-  const shortCore = zhCore.slice(0, 26);
+  const shortCore = clipTopicLabel(zhCore, 28).replace(/…$/, "");
   const angle = (project.selectedAngle || project.angleInput || "").replace(
     /·/g,
     " "
   );
 
-  const selectedIntel = (project.intelItems ?? []).filter((i) => i.selected);
+  const selectedIntel = (project.intelItems ?? []).filter(
+    (item) => item.selected && !isPlaceholderIntel(item)
+  );
   const proIntel = selectedIntel.filter(
     (i) => i.source === "X 正方" || i.source === "新闻资讯" || i.source === "Hacker News"
   );
@@ -652,14 +1536,19 @@ export function buildAutoFilledDraft(
   const titleCandidates = [
     `${shortCore} 这事比表面严重得多`,
     `别只看热闹 ${shortCore} 背后真正变天的是什么`,
-    `我扒完一手出处后对「${shortCore.slice(0, 14)}」的真实判断`,
+    `我扒完一手出处后对「${clipTopicLabel(shortCore, 16)}」的真实判断`,
     `${shortCore} 对普通人和行业到底意味着什么`,
   ].map(sanitizeVoiceText);
 
+  const hasIntel = selectedIntel.length > 0;
   const intro = sanitizeVoiceText(
-    `${zhCore}。${
-      angle ? `我顺着「${angle}」把一手出处和社区讨论翻了一遍，` : "我把一手出处和正反讨论翻了一遍，"
-    }结论很明确：这不是一次常规更新，而是格局直接改写的信号。`
+    hasIntel
+      ? `${zhCore}。${
+          angle
+            ? `我顺着「${angle}」把一手出处和社区讨论翻了一遍，`
+            : "我把一手出处和正反讨论翻了一遍，"
+        }结论很明确：这不是一次常规更新，而是格局直接改写的信号。`
+      : `${zhCore}。判断先写在这里：值得发的不是复述标题，而是这件事到底改变了谁的做法。下面先留出结构，等核实过的全文贴回来再整篇替换。`
   );
 
   const formatIntelLines = (list: IntelItem[], fallback: string) =>
@@ -676,7 +1565,7 @@ export function buildAutoFilledDraft(
       content: sanitizeVoiceText(
         formatIntelLines(
           proIntel.length > 0 ? proIntel : selectedIntel,
-          `${zhCore}。原始报道与官方出处已经给出明确信号，接下来会直接影响上下游成本和产品节奏。`
+          `围绕「${shortCore}」，手头还没有可以引用的一手出处。这一段先留着：发生了什么、谁说的、链接在哪。没有核实过的数字不要往里填。`
         )
       ),
       imageCaption: hot?.source ? `建议截取 ${hot.source} 原文关键段落或数据图` : "建议配一手原文截图",
@@ -686,7 +1575,9 @@ export function buildAutoFilledDraft(
       content: sanitizeVoiceText(
         formatIntelLines(
           conIntel,
-          `支持者看到的是效率与先发红利，但反对声音集中在落地成本、合规风险以及短期过度炒作。把两边论据放一起看，真正的分歧在于谁来承担试错代价。`
+          hasIntel
+            ? `支持者看到的是效率与先发红利，但反对声音集中在落地成本、合规风险以及短期过度炒作。把两边论据放一起看，真正的分歧在于谁来承担试错代价。`
+            : `正反两边都还没贴回来。支持的人通常会强调省下来的时间，反对的人会盯质量、成本和谁来背锅。等搜集结果贴进来，再写成具体交锋。`
         )
       ),
       imageCaption: "建议截取 X 或 Reddit 高赞正反评论合图",
@@ -696,7 +1587,9 @@ export function buildAutoFilledDraft(
       content: sanitizeVoiceText(
         formatIntelLines(
           extraIntel,
-          `放到日常工作流和真实决策里看，这件事最直接的影响不是多了一个新名词，而是旧做法的性价比开始快速掉队。提前把信源和工具链换掉的人会先拿到红利。`
+          hasIntel
+            ? `放到日常工作流和真实决策里看，这件事最直接的影响不是多了一个新名词，而是旧做法的性价比开始快速掉队。提前把信源和工具链换掉的人会先拿到红利。`
+            : `落到具体工作流之前，先别下「已经变天」这种结论。等正文换成带出处的版本，再写它改变了哪一步操作。`
         )
       ),
       imageCaption: "建议配真实实测或对比数据截图",
@@ -728,8 +1621,15 @@ export function buildAutoFilledDraft(
     coverSubtitle: angle ? angle.slice(0, 24) : "一手出处核查与真实判断",
   };
 
+  const withMark = (payload: GeneratedDraftPayload): GeneratedDraftPayload => ({
+    ...payload,
+    intro: payload.intro.startsWith(PLACEHOLDER_DRAFT_MARK)
+      ? payload.intro
+      : `${PLACEHOLDER_DRAFT_MARK}${payload.intro}`,
+  });
+
   if (project.targetAudience === "zh-TW") {
-    return {
+    return withMark({
       ...rawPayload,
       titleCandidates: rawPayload.titleCandidates.map(convertToTraditional),
       activeTitle: convertToTraditional(rawPayload.activeTitle),
@@ -748,8 +1648,8 @@ export function buildAutoFilledDraft(
       coverSubtitle: rawPayload.coverSubtitle
         ? convertToTraditional(rawPayload.coverSubtitle)
         : undefined,
-    };
+    });
   }
 
-  return rawPayload;
+  return withMark(rawPayload);
 }

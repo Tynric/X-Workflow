@@ -26,6 +26,7 @@ import {
   extractImagePlaceholders,
   sortByFilename,
 } from "@/lib/evidenceImages";
+import { writeCoverDataUrl } from "@/lib/articleHandoff";
 import { validateProviderConfig } from "@/lib/providers";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
@@ -800,11 +801,9 @@ export function StepVisual({ onOpenSettings }: StepVisualProps) {
         error?: string;
       };
       if (res.ok && data.imageDataUrl) {
-        updateCover({
-          aiBgDataUrl: data.imageDataUrl,
-          dataUrl: data.imageDataUrl,
-        });
-        setCoverNotice("AI 5:2 封面底图已生成 已自动裁切适配 1500×600");
+        updateCover({ aiBgDataUrl: data.imageDataUrl });
+        const composed = writeCoverDataUrl(useWorkflowStore.getState().project);
+        setCoverNotice(composed);
       } else {
         if (data.prompt) {
           try {

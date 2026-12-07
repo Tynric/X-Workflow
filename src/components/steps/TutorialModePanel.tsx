@@ -332,6 +332,7 @@ export function TutorialModePanel({ onOpenSettings }: TutorialModePanelProps) {
           tutorialNotes: project.tutorialNotes,
           sourceLinks: project.tutorialSourceLinks,
           voiceRules: author.voiceRules,
+          targetAudience: project.targetAudience,
           steps: steps.map((s, idx) => ({
             stepNumber: idx + 1,
             note: s.note,

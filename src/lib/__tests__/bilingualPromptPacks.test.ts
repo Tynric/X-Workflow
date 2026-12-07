@@ -61,6 +61,28 @@ describe("Bilingual prompt packs, private zhGloss, and bug fixes", () => {
             },
           ],
         },
+        {
+          id: "sec-2",
+          heading: "The method is a timed review",
+          paragraphs: [
+            {
+              id: "p-s2-1",
+              en: "Time the review before you buy another seat.",
+              zhGloss: "先计时再决定是否加席位",
+            },
+          ],
+        },
+        {
+          id: "sec-3",
+          heading: "The failure mode is a silent merge",
+          paragraphs: [
+            {
+              id: "p-s3-1",
+              en: "A green demo can still hide a broken test.",
+              zhGloss: "演示通过不代表测试还在",
+            },
+          ],
+        },
       ],
       cta: {
         paragraphs: [
@@ -76,12 +98,12 @@ describe("Bilingual prompt packs, private zhGloss, and bug fixes", () => {
     });
 
     const parsed = parseDraftFromAIResponse(raw);
-    expect(parsed).not.toBeNull();
-    expect(parsed?.titleZhGloss).toContain("默认工具链");
-    expect(parsed?.introZhGloss).toContain("旧心智");
-    expect(parsed?.sections[0].headingZhGloss).toContain("代码审查");
-    expect(parsed?.sections[0].contentZhGloss).toContain("瓶颈转移");
-    expect(parsed?.ctaZhGloss).toContain("实操建议");
+    if (!parsed.ok) throw new Error(parsed.reason);
+    expect(parsed.draft.titleZhGloss).toContain("默认工具链");
+    expect(parsed.draft.introZhGloss).toContain("旧心智");
+    expect(parsed.draft.sections[0].headingZhGloss).toContain("代码审查");
+    expect(parsed.draft.sections[0].zhGloss).toContain("瓶颈转移");
+    expect(parsed.draft.ctaZhGloss).toContain("实操建议");
   });
 
   it("clears stale zhGloss when picking a new topic so old drafts never bleed over", () => {
@@ -134,8 +156,10 @@ describe("Bilingual prompt packs, private zhGloss, and bug fixes", () => {
 
     const okReport = runPublishChecks(project);
     const bodyItem = okReport.items.find((i) => i.id === "body-completeness");
-    expect(bodyItem?.passed).toBe(true);
-    expect(bodyItem?.detail).toContain("英文正文约");
+    expect(countEnglishWords(project)).toBeLessThan(3000);
+    expect(bodyItem?.passed).toBe(false);
+    expect(bodyItem?.detail).toContain("3000");
+    expect(okReport.ready).toBe(false);
 
     const md = exportToMarkdown(project, "@Tynric_carter");
     expect(md).toContain("> Author: @Tynric_carter");
@@ -192,7 +216,8 @@ describe("Bilingual prompt packs, private zhGloss, and bug fixes", () => {
     const updated = useWorkflowStore.getState().project;
     expect(updated.targetAudience).toBe("en");
     expect(updated.titleZhGloss).toBeUndefined();
-    expect(updated.cover.title).toBe("Why Agents Break");
+    expect(updated.cover.title).toBe("Why Agents Break In Production");
+    expect(updated.activeTitle).toBe("Why Agents Break In Production");
     expect(updated.cover.subtitle).toBe("Real numbers from 30 days in production");
     expect(updated.cover.badge).toBe("FIELD REPORT");
     expect(updated.cover.pills).toBe("Latency Cost Eval Reliability Scale");

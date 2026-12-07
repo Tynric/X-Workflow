@@ -1,3 +1,4 @@
+import { figureImageFileName } from "@/lib/publishing";
 import type { ArticleProject, ArticleSection, BodyImageItem } from "@/types/workflow";
 
 export interface ImagePlaceholderRef {
@@ -13,11 +14,13 @@ const MD_IMAGE_REGEX = /!\[([^\]]*)\]\(([^)]+)\)/g;
 
 export function formatEvidencePlaceholder(
   index: number,
-  caption?: string
+  caption?: string,
+  audience?: ArticleProject["targetAudience"]
 ): string {
-  const num = String(Math.max(1, index)).padStart(2, "0");
-  const alt = caption?.trim() || `证据图${index}：请填写说明`;
-  return `![${alt}](images/${num}.png)`;
+  const alt =
+    caption?.trim() ||
+    (audience === "en" ? `Figure ${index}: what this shows` : `证据图${index}：请填写说明`);
+  return `![${alt}](images/${figureImageFileName(index, audience)})`;
 }
 
 /**
@@ -82,13 +85,11 @@ export function resolveBodyImages(project: ArticleProject): ResolvedBodyImage[] 
       .map((ref, idx) => {
         const img = imported[idx];
         if (!img) return null;
-        const cleanFileName =
-          ref.path.replace(/^images\//i, "").trim() ||
-          `${String(idx + 1).padStart(2, "0")}.png`;
+        const fileName = figureImageFileName(idx + 1, project.targetAudience);
         return {
           order: idx + 1,
-          refPath: `images/${cleanFileName}`,
-          fileName: cleanFileName,
+          refPath: `images/${fileName}`,
+          fileName,
           alt: ref.alt,
           dataUrl: img.dataUrl,
           sectionId: ref.sectionId,
@@ -101,7 +102,7 @@ export function resolveBodyImages(project: ArticleProject): ResolvedBodyImage[] 
     return imported.map((img, idx) => {
       const extMatch = img.filename.match(/\.(png|jpe?g|webp)$/i);
       const ext = extMatch ? extMatch[1].toLowerCase().replace("jpeg", "jpg") : "png";
-      const fileName = `${String(idx + 1).padStart(2, "0")}.${ext}`;
+      const fileName = figureImageFileName(idx + 1, project.targetAudience, ext);
       return {
         order: idx + 1,
         refPath: `images/${fileName}`,
@@ -122,12 +123,15 @@ export function resolveBodyImages(project: ArticleProject): ResolvedBodyImage[] 
     const ext = extMatch
       ? extMatch[1].toLowerCase().replace("jpeg", "jpg")
       : "png";
-    const fileName = `${String(counter).padStart(2, "0")}.${ext}`;
+    const fileName = figureImageFileName(counter, project.targetAudience, ext);
     fromSections.push({
       order: counter,
       refPath: `images/${fileName}`,
       fileName,
-      alt: sec.imageCaption?.trim() || sec.heading.trim() || `证据图${counter}`,
+        alt:
+          sec.imageCaption?.trim() ||
+          sec.heading.trim() ||
+          (project.targetAudience === "en" ? `Figure ${counter}: what this shows` : `证据图${counter}`),
       dataUrl: sec.imageDataUrl,
       sectionId: sec.id,
     });

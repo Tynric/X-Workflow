@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getDefaultHotTopics, parseRssItems } from "@/lib/research";
+import { getDefaultHotTopics, mergeTrendResults, parseRssItems } from "@/lib/research";
 import { getRssSources } from "@/lib/sources";
 import {
   buildCleanFallbackSummary,
@@ -241,32 +241,14 @@ export async function GET(request: Request) {
     }
   }
 
-  const qLower = query.toLowerCase();
-  const filteredLive = qLower
-    ? liveTopics.filter(
-        (t) =>
-          t.title.toLowerCase().includes(qLower) ||
-          t.zhSummary.toLowerCase().includes(qLower) ||
-          t.source.toLowerCase().includes(qLower)
-      )
-    : liveTopics;
-
-  const fallbackAll = getDefaultHotTopics(query).filter(
-    (t) => channel === "all" || t.channel === channel
-  );
-
-  const seen = new Set<string>();
-  const combined: HotTopic[] = [];
-  for (const item of [...filteredLive, ...liveTopics, ...fallbackAll]) {
-    if (channel !== "all" && item.channel !== channel) continue;
-    const key = item.title.toLowerCase().trim();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    combined.push(item);
-    if (combined.length >= 18) break;
-  }
-
-  combined.sort((a, b) => b.recommendScore - a.recommendScore);
+  const fallbackAll = getDefaultHotTopics(query);
+  const combined = mergeTrendResults({
+    query,
+    live: liveTopics,
+    fallback: fallbackAll,
+    channel,
+    limit: 18,
+  });
 
   // Translate English topic summaries/titles into concise Chinese gist in parallel (no boilerplate instructions)
   const enriched = await Promise.all(

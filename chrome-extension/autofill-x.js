@@ -137,6 +137,30 @@
     return true;
   }
 
+  function tryInsertBodyImages(images) {
+    if (!images || !images.length) return true;
+    const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+    const coverInput = inputs[0];
+    const bodyInput = inputs.find((input) => input !== coverInput);
+    if (!bodyInput || bodyInput === coverInput || typeof DataTransfer === "undefined") {
+      return false;
+    }
+    try {
+      const transfer = new DataTransfer();
+      images.forEach((image, index) => {
+        if (!image || !image.dataUrl) return;
+        const filename = image.filename || `body-${index + 1}.png`;
+        transfer.items.add(dataUrlToFile(image.dataUrl, filename));
+      });
+      if (!transfer.files.length) return false;
+      bodyInput.files = transfer.files;
+      bodyInput.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
   function renderFloatingBar(payload, shouldAutoRun) {
     const existing = document.getElementById("x-workflow-autofill-bar");
     if (existing) existing.remove();
@@ -171,7 +195,7 @@
         }
       </div>
       <div style="font-size:11px;color:#52525b;line-height:1.45;background:#fafafa;border:1px solid #f4f4f5;border-radius:8px;padding:6px 8px;">
-        所有配图已自动保存到本地 Finder 文件夹，按正文里的「（图一）」「（图二）」标记手动上传即可。
+        填入编辑器，配图可能需手动上传，需在 X 上自行点发布。
       </div>
       <div id="xwf-status" style="font-size:11px;color:#71717a;">准备中...</div>
     `;
@@ -188,11 +212,18 @@
       );
       const okCover = payload.coverDataUrl
         ? uploadTopCoverImage(payload.coverDataUrl)
-        : false;
-      statusEl.textContent = `标题:${okTitle ? "✓" : "待点"} 正文:${
-        okBody ? "✓" : "待点"
-      }${payload.coverDataUrl ? ` 5:2封面:${okCover ? "✓" : "点按钮传"}` : ""}`;
-      return okTitle || okBody;
+        : true;
+      const bodyImages = Array.isArray(payload.bodyImages) ? payload.bodyImages : [];
+      const okImages = tryInsertBodyImages(bodyImages);
+      const fullyAutomatic = Boolean(
+        okTitle && okBody && okCover && okImages
+      );
+      statusEl.textContent = fullyAutomatic
+        ? `标题、正文、封面和配图已填入。请在 X 上核对后点发布。`
+        : bodyImages.length > 0 && !okImages
+        ? "正文配图没有单独的上传位置，没有写入封面框。请手动上传正文图，再在 X 上点发布。"
+        : "填入未完全自动：配图可能需手动上传，需在 X 上自行点发布";
+      return { fullyAutomatic };
     };
 
     bar.querySelector("#xwf-close").onclick = () => bar.remove();
@@ -245,8 +276,8 @@
         const ready = Boolean(findBodyEditor());
         if (ready || attempts >= 15) {
           clearInterval(waitTimer);
-          const filled = runAll(false);
-          if (filled || attempts >= 15) {
+          const result = runAll(false);
+          if (result.fullyAutomatic) {
             chrome.storage.local.set({
               xWorkflowPendingArticle: {
                 ...payload,

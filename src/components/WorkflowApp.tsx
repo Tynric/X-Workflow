@@ -9,8 +9,8 @@ import { StepIndicator } from "@/components/StepIndicator";
 import { TopBar } from "@/components/TopBar";
 import { StepDraft } from "@/components/steps/StepDraft";
 import { StepExport } from "@/components/steps/StepExport";
-import { StepTopic } from "@/components/steps/StepTopic";
-import { StepVisual } from "@/components/steps/StepVisual";
+import { StepImages } from "@/components/steps/StepImages";
+import { MainPath } from "@/components/steps/MainPath";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
 import type { WorkflowStep } from "@/types/workflow";
 
@@ -40,14 +40,12 @@ export function WorkflowApp() {
         <StepIndicator currentStep={currentStep} onStepChange={setStep} />
 
         <div className="flex-1">
-          {currentStep === 1 && (
-            <StepTopic onOpenSettings={() => setSettingsOpen(true)} />
-          )}
+          {currentStep === 1 && <MainPath />}
           {currentStep === 2 && (
             <StepDraft onOpenSettings={() => setSettingsOpen(true)} />
           )}
           {currentStep === 3 && (
-            <StepVisual onOpenSettings={() => setSettingsOpen(true)} />
+            <StepImages onOpenSettings={() => setSettingsOpen(true)} />
           )}
           {currentStep === 4 && <StepExport />}
         </div>

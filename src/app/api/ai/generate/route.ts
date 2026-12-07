@@ -1,13 +1,16 @@
 import { NextResponse } from "next/server";
 import {
-  CHINESE_SYSTEM_PROMPT,
-  ENGLISH_SYSTEM_PROMPT,
-} from "@/lib/promptPacks";
-import { parseDraftFromAIResponse } from "@/lib/research";
-import { DEFAULT_VOICE_RULES } from "@/lib/styleRules";
+  AI_GENERATE_TIMEOUT_MS,
+  alignDraftSources,
+  httpStatusForDraftParse,
+  parseDraftFromAIResponse,
+  stripAuthorGloss,
+  voiceRulesForAudience,
+} from "@/lib/research";
+import { SYSTEM_PROMPT_EN, SYSTEM_PROMPT_ZH } from "@/lib/styleRules";
 import type { ProviderConfig } from "@/types/workflow";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 interface GenerateRequestBody {
   provider: Pick<ProviderConfig, "id" | "protocol" | "apiKey" | "baseUrl" | "model">;
@@ -37,7 +40,7 @@ async function callGemini(
         maxOutputTokens: 16384,
       },
     }),
-    signal: AbortSignal.timeout(120000),
+    signal: AbortSignal.timeout(AI_GENERATE_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -78,7 +81,7 @@ async function callOpenAICompatible(
       temperature: 0.65,
       max_tokens: 16384,
     }),
-    signal: AbortSignal.timeout(120000),
+    signal: AbortSignal.timeout(AI_GENERATE_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -102,12 +105,11 @@ export async function POST(request: Request) {
       );
     }
 
+    const rules = voiceRulesForAudience(body.targetAudience, body.voiceRules || "");
     const systemInstruction =
       body.targetAudience === "en"
-        ? ENGLISH_SYSTEM_PROMPT
-        : `${CHINESE_SYSTEM_PROMPT}\n\n${
-            body.voiceRules?.trim() || DEFAULT_VOICE_RULES
-          }`;
+        ? `${SYSTEM_PROMPT_EN}\n\n${rules}`
+        : `${SYSTEM_PROMPT_ZH}\n\n${rules}`;
 
     const rawText =
       body.provider.protocol === "gemini"
@@ -118,13 +120,15 @@ export async function POST(request: Request) {
             systemInstruction
           );
 
-    const draft = parseDraftFromAIResponse(rawText);
-    if (!draft) {
+    const parsed = parseDraftFromAIResponse(rawText);
+    if (!parsed.ok) {
       return NextResponse.json(
-        { error: "AI 返回内容为空，请重试。", rawText },
-        { status: 502 }
+        { error: parsed.reason, rawText: parsed.raw },
+        { status: httpStatusForDraftParse(parsed) }
       );
     }
+    const aligned = alignDraftSources(parsed.draft, body.prompt || "");
+    const draft = body.targetAudience === "en" ? aligned : stripAuthorGloss(aligned);
 
     return NextResponse.json({ draft, rawText });
   } catch (err) {

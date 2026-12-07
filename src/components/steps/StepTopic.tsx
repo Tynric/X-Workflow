@@ -16,6 +16,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { TutorialModePanel } from "@/components/steps/TutorialModePanel";
+import { finishArticleHandoff, gatherPublicIntel, generateLockedDraft } from "@/lib/articleHandoff";
 import { AI_PROVIDER_IDS, validateProviderConfig } from "@/lib/providers";
 import {
   QUICK_HOTSPOT_TAGS,
@@ -23,6 +24,8 @@ import {
   buildDraftPrompt,
   buildIntelPrompt,
   getDefaultHotTopics,
+  mergeTrendResults,
+  parseIntelFromAIResponse,
   type GeneratedDraftPayload,
 } from "@/lib/research";
 import {
@@ -69,8 +72,8 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
     toggleIntelItem,
     addManualIntel,
     setActiveTitle,
-    commitIntelAndStartDraft,
     applyGeneratedDraft,
+    beginArticleFromTopic,
   } = useWorkflowStore();
 
   const { collabMode, activeProvider, providers, author } = useSettingsStore();
@@ -91,6 +94,10 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [assistNote, setAssistNote] = useState<string | null>(null);
+  const [showIntelPaste, setShowIntelPaste] = useState(false);
+  const [intelPaste, setIntelPaste] = useState("");
+  const [collectNotice, setCollectNotice] = useState<string | null>(null);
   const [showManualAdd, setShowManualAdd] = useState(false);
   const [manualTitle, setManualTitle] = useState("");
   const [manualSnippet, setManualSnippet] = useState("");
@@ -152,9 +159,23 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
           return;
         }
       }
-      setHotTopics(getDefaultHotTopics(q));
+      setHotTopics(
+        mergeTrendResults({
+          query: q,
+          live: [],
+          fallback: getDefaultHotTopics(q),
+          channel: ch,
+        })
+      );
     } catch {
-      setHotTopics(getDefaultHotTopics(q));
+      setHotTopics(
+        mergeTrendResults({
+          query: q,
+          live: [],
+          fallback: getDefaultHotTopics(q),
+          channel: ch,
+        })
+      );
     } finally {
       setSearching(false);
     }
@@ -162,7 +183,7 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
 
   const handleAiSummarizeTopics = async () => {
     if (!isApiReady) {
-      onOpenSettings();
+      setAssistNote("列表里的中文大意已经尽量补上。没有 API Key 时不会再弹出设置，直接选一条选题即可。");
       return;
     }
     setSummarizing(true);
@@ -267,7 +288,7 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
           best ? `${best.title}（${best.description}）` : undefined
         );
       } else {
-        onOpenSettings();
+        setAssistNote("没有 API Key 也能继续。下面的形态可以直接选，选完再去写稿。");
       }
       return;
     }
@@ -333,11 +354,12 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
 
   const handleCollectIntel = async () => {
     setCollecting(true);
+    setCollectNotice(null);
     const query =
-      project.searchQuery.trim() ||
       project.selectedHotTopic?.title ||
+      project.topicKeyword ||
       project.activeTitle ||
-      project.topicKeyword;
+      project.searchQuery.trim();
 
     const activeModels = selectedResearchModels
       .map((id) => providers[id])
@@ -362,13 +384,28 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
           models: activeModels,
         }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as { items?: IntelItem[] };
-        if (data.items) {
-          setIntelItems(data.items);
-          setExpandedIntelIds({});
-        }
+      if (!res.ok) {
+        setCollectNotice(
+          `搜集失败（HTTP ${res.status}）。没有写入任何未核实的占位情报。`
+        );
+        return;
       }
+      const data = (await res.json()) as {
+        items?: IntelItem[];
+        notice?: string;
+      };
+      if (data.items) {
+        setIntelItems(data.items);
+        setExpandedIntelIds({});
+      }
+      setCollectNotice(
+        data.notice ||
+          (data.items && data.items.length > 0
+            ? null
+            : "公开源没有对上这个选题。没有写入未核实的占位情报。")
+      );
+    } catch {
+      setCollectNotice("搜集请求失败。没有写入任何未核实的占位情报。");
     } finally {
       setCollecting(false);
     }
@@ -379,10 +416,10 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
     setGrokNotice(null);
     const grokCfg = providers.grok;
     const query =
-      project.searchQuery.trim() ||
       project.selectedHotTopic?.title ||
+      project.topicKeyword ||
       project.activeTitle ||
-      project.topicKeyword;
+      project.searchQuery.trim();
     try {
       const res = await fetch("/api/tools/grok-x-search", {
         method: "POST",
@@ -420,10 +457,63 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
     }
   };
 
+  const copyPromptForLatestTopic = async () => {
+    const latest = useWorkflowStore.getState().project;
+    const prompt = buildDraftPrompt({ project: latest, author });
+    try {
+      await navigator.clipboard.writeText(prompt);
+    } catch {
+      setGenError("未能写入剪贴板。写稿页里的 Prompt 可以直接选中复制。");
+    }
+  };
+
+  const handleWriteTopicNow = async () => {
+    const q = project.searchQuery.trim();
+    if (!q) return;
+    setGenError(null);
+    setTargetAudience("en");
+    beginArticleFromTopic(q, { requestWebPaste: !isApiReady });
+    const gathered = await gatherPublicIntel(q);
+    if (gathered.items.length > 0) {
+      useWorkflowStore.getState().setIntelItems(gathered.items);
+    }
+    setCollectNotice(gathered.notice);
+    if (!isApiReady) {
+      await copyPromptForLatestTopic();
+      return;
+    }
+    const result = await generateLockedDraft();
+    if (!result.ok) {
+      setGenError(result.error || "AI 生成失败");
+      useWorkflowStore.getState().setWebPasteRequested(true);
+    }
+  };
+
+  const handleParseIntelPaste = () => {
+    const parsed = parseIntelFromAIResponse(intelPaste);
+    if (parsed.length === 0) {
+      setCollectNotice("没有解析出情报。请粘贴带标题的列表，或 JSON 数组。");
+      return;
+    }
+    setIntelItems([...parsed, ...(project.intelItems ?? [])]);
+    setIntelPaste("");
+    setShowIntelPaste(false);
+    setCollectNotice(`已回填 ${parsed.length} 条网页版搜集结果，可以开始写稿。`);
+  };
+
   const handleGenerateFullArticle = async () => {
     setGenError(null);
     if (!isApiReady) {
-      commitIntelAndStartDraft();
+      const topic =
+        project.selectedHotTopic?.title ||
+        project.topicKeyword ||
+        project.searchQuery.trim();
+      if (!topic) {
+        setGenError("先输入选题，再复制 Prompt 到网页版粘贴回填。");
+        return;
+      }
+      beginArticleFromTopic(topic, { requestWebPaste: true });
+      await copyPromptForLatestTopic();
       return;
     }
     setGenerating(true);
@@ -442,6 +532,7 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
           },
           prompt,
           voiceRules: author.voiceRules,
+          targetAudience: project.targetAudience,
         }),
       });
       const data = (await res.json()) as {
@@ -453,6 +544,7 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
         return;
       }
       applyGeneratedDraft(data.draft);
+      await finishArticleHandoff();
     } catch {
       setGenError("网络请求失败 请检查网络或 API Base URL");
     } finally {
@@ -532,6 +624,11 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
         <TutorialModePanel onOpenSettings={onOpenSettings} />
       ) : (
         <>
+          {assistNote && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-900">
+              {assistNote}
+            </div>
+          )}
           {/* Breadcrumb trail */}
           {stage !== "search" && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
@@ -601,7 +698,7 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
         <div className="space-y-6 pt-2">
           <div className="space-y-2 text-center">
             <h2 className="text-2xl font-semibold tracking-tight text-zinc-900">
-              今天想抓什么热点？
+              今天想写哪篇英文长文？
             </h2>
             <p className="text-xs text-zinc-500">
               按推荐度从高到低排列 自动附中文大意 选中后由 AI 定制切入点与全面搜集
@@ -665,6 +762,19 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
               搜热点
             </button>
           </form>
+
+          <button
+            type="button"
+            disabled={!project.searchQuery.trim()}
+            onClick={() => void handleWriteTopicNow()}
+            className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-indigo-600 px-4 py-3 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Sparkles className="h-4 w-4" />
+            写成英文区长文
+          </button>
+          <p className="text-center text-[11px] text-zinc-500">
+            面向英文区的完整长文。先拉公开出处，再写正文、配图和引用。有 API 直接成稿；没有 Key 就把带出处的 Prompt 交给 Grok / Gemini / ChatGPT / Muse，贴回后继续补图和引用。
+          </p>
 
           {/* Row 1: Broad Macro Themes */}
           <div className="flex flex-wrap items-center justify-center gap-1.5">
@@ -835,7 +945,7 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
                 onClick={() => {
                   if (project.selectedHotTopic) {
                     if (!isApiReady) {
-                      onOpenSettings();
+                      setAssistNote("没有 API Key。下面四条切入点可以直接点，不会改掉你选的题目。");
                     } else {
                       void triggerAiTailorAngles(project.selectedHotTopic);
                     }
@@ -1134,7 +1244,53 @@ export function StepTopic({ onOpenSettings }: StepTopicProps) {
                 <Plus className="h-3.5 w-3.5" />
                 手动补充
               </button>
+
+              <button
+                type="button"
+                onClick={() => setShowIntelPaste((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-700 transition hover:bg-zinc-50"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                粘贴搜集结果
+              </button>
             </div>
+
+            {collectNotice && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+                {collectNotice}
+              </div>
+            )}
+
+            {showIntelPaste && (
+              <div className="space-y-2 rounded-xl border border-zinc-200 bg-white p-4">
+                <p className="text-xs text-zinc-500">
+                  把网页版 AI 按「1. [新闻资讯] 标题 / 摘要 / 链接」或 JSON 数组返回的搜集结果贴在这里。
+                </p>
+                <textarea
+                  rows={6}
+                  value={intelPaste}
+                  onChange={(e) => setIntelPaste(e.target.value)}
+                  placeholder={"1. [X 反方] 标题\n具体观点\nhttps://example.com"}
+                  className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowIntelPaste(false)}
+                    className="rounded-lg px-3 py-1.5 text-xs text-zinc-500 hover:text-zinc-900"
+                  >
+                    收起
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleParseIntelPaste}
+                    className="rounded-lg bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-zinc-800"
+                  >
+                    解析并加入情报
+                  </button>
+                </div>
+              </div>
+            )}
 
             {showManualAdd && (
               <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4">

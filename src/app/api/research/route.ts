@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { extractTopicKeywords } from "@/lib/imageExtract";
-import { parseRssItems } from "@/lib/research";
+import { isResearchSnippetRelevant, parseRssItems } from "@/lib/research";
 import { getRssSources } from "@/lib/sources";
 import type { IntelItem, ProviderConfig } from "@/types/workflow";
 
@@ -132,18 +131,9 @@ export async function POST(request: Request) {
   }
 
   const searchTerm = (body.query || body.topic || "AI").trim();
-  const topicKeywords = extractTopicKeywords(searchTerm);
-  const minKeywordHits = topicKeywords.length >= 2 ? 2 : 1;
 
-  const isIntelRelevant = (title: string, snippet: string, url?: string): boolean => {
-    if (topicKeywords.length === 0) return true;
-    const hay = `${title} ${snippet} ${url || ""}`.toLowerCase();
-    let hits = 0;
-    for (const kw of topicKeywords) {
-      if (hay.includes(kw)) hits += 1;
-    }
-    return hits >= minKeywordHits;
-  };
+  const isIntelRelevant = (title: string, snippet: string, url?: string): boolean =>
+    isResearchSnippetRelevant(title, snippet, url, searchTerm);
 
   const items: IntelItem[] = [];
 
@@ -297,20 +287,15 @@ export async function POST(request: Request) {
     }
   }
 
-  if (items.length === 0) {
-    items.push({
-      id: `intel-fallback-${Date.now()}`,
-      source: "AI 整理",
-      kind: "article",
-      title: `「${searchTerm}」核查线索`,
-      snippet: "未从公开源直接匹配，可点击「Grok X 扒料」或复制 Prompt 给 AI 搜集正反讨论。",
-      selected: true,
-    });
-  }
+  const notice =
+    items.length === 0
+      ? "公开源没有对上这个选题。复制 Prompt 给 Grok / Gemini / ChatGPT / Muse，把结果粘贴回来即可，不要用空线索充正文。"
+      : undefined;
 
   return NextResponse.json({
     query: searchTerm,
     count: items.length,
+    notice,
     items: items.slice(0, 24),
   });
 }

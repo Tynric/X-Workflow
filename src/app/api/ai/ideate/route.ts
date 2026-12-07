@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
-import { DEFAULT_VOICE_RULES, sanitizeVoiceText } from "@/lib/styleRules";
+import { REWRITE_PARAGRAPH_EN, REWRITE_PARAGRAPH_ZH } from "@/lib/promptPacks";
+import { voiceRulesForAudience } from "@/lib/research";
+import { scriptRuleFor } from "@/lib/promptPacks";
+import { SYSTEM_PROMPT_EN, SYSTEM_PROMPT_ZH, sanitizeVoiceText } from "@/lib/styleRules";
 import type { ProviderConfig } from "@/types/workflow";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 interface IdeateRequest {
   task:
@@ -11,7 +14,9 @@ interface IdeateRequest {
     | "summarize-topics"
     | "section-assist"
     | "localize-article"
-    | "cover-copy";
+    | "cover-copy"
+    | "rewrite-paragraph"
+    | "gloss-paragraph";
   provider: Pick<
     ProviderConfig,
     "id" | "protocol" | "apiKey" | "baseUrl" | "model"
@@ -29,9 +34,16 @@ interface IdeateRequest {
   sectionHeading?: string;
   sectionContent?: string;
   userOpinion?: string;
+  paragraphId?: string;
+  paragraphText?: string;
+  paragraphGloss?: string;
+  sourcesJson?: string;
+  articleContext?: string;
+  userNote?: string;
   referenceInput?: string;
   // For localize-article
   targetLanguage?: "zh-CN" | "zh-TW" | "en";
+  targetAudience?: "zh-CN" | "zh-TW" | "en";
   articlePayload?: {
     activeTitle: string;
     intro: string;
@@ -128,7 +140,34 @@ export async function POST(request: Request) {
       );
     }
 
-    const rules = body.voiceRules?.trim() || DEFAULT_VOICE_RULES;
+    const rules = voiceRulesForAudience(body.targetAudience, body.voiceRules || "");
+
+    if (body.task === "rewrite-paragraph" || body.task === "gloss-paragraph") {
+      const english = body.targetAudience === "en";
+      if (!english && body.task === "gloss-paragraph") {
+        return NextResponse.json({ error: "中文稿没有概要层" }, { status: 400 });
+      }
+      const template = english ? REWRITE_PARAGRAPH_EN : REWRITE_PARAGRAPH_ZH;
+      const prompt = template
+        .replaceAll("{{VOICE_RULES_EN}}", rules)
+        .replaceAll("{{VOICE_RULES_ZH}}", rules)
+        .replaceAll("{{ACTIVE_TITLE}}", body.articleTitle || "")
+        .replaceAll("{{SECTION_HEADING}}", body.sectionHeading || "")
+        .replaceAll("{{PARAGRAPH_ID}}", body.paragraphId || "p-1")
+        .replaceAll("{{ACTION}}", body.userNote ? "revise" : "rewrite")
+        .replaceAll("{{USER_NOTE_BLOCK}}", body.userNote ? `User note: ${body.userNote}` : "")
+        .replaceAll("{{SOURCES_JSON}}", body.sourcesJson || "[]")
+        .replaceAll("{{ARTICLE_CONTEXT}}", body.articleContext || body.sectionContent || "")
+        .replaceAll("{{CURRENT_EN}}", body.paragraphText || body.sectionContent || "")
+        .replaceAll("{{CURRENT_TEXT}}", body.paragraphText || body.sectionContent || "")
+        .replaceAll("{{CURRENT_ZH_GLOSS}}", english ? body.paragraphGloss || "" : "");
+      const raw = await callModel(
+        body.provider,
+        english ? SYSTEM_PROMPT_EN : SYSTEM_PROMPT_ZH,
+        prompt
+      );
+      return NextResponse.json({ paragraph: extractJson(raw), raw });
+    }
 
     if (body.task === "angles-and-formats") {
       const prompt = [
@@ -290,15 +329,26 @@ export async function POST(request: Request) {
     }
 
     if (body.task === "section-assist") {
-      const actionMap = {
-        continue:
-          "顺着当前段落继续往深处续写扩充 400 到 650 字，重点补充具体方法步骤、可落地操作细节、排查避坑点与验收标准，不要重复前文，不要整齐分点。",
-        "add-opinion": `把我的这个新观点自然揉进这一段并充分展开（约 350 到 550 字），补充对应方法论或实操验证细节：「${
-          body.userOpinion || ""
-        }」`,
-        rewrite:
-          "换一个更有冲击力的角度重写这一整段（500 到 700 字），保留事实并强化方法拆解与实操细节，语气干练犀利，不要整齐排比。",
-      };
+      const english = body.targetAudience === "en";
+      const actionMap = english
+        ? {
+            continue:
+              "Continue this section by about 220 to 380 English words. Add the method, the steps, and the failure point. Do not repeat. Do not build a tidy triad.",
+            "add-opinion": `Fold this judgment into the section and develop the method in about 250 to 420 English words: "${
+              body.userOpinion || ""
+            }"`,
+            rewrite:
+              "Rewrite this section in about 280 to 450 English words. Keep verified facts. One claim, short paragraphs, concrete steps, no AI cadence.",
+          }
+        : {
+            continue:
+              "顺着当前段落继续往深处续写扩充 400 到 650 字，重点补充具体方法步骤、可落地操作细节、排查避坑点与验收标准，不要重复前文，不要整齐分点。",
+            "add-opinion": `把我的这个新观点自然揉进这一段并充分展开（约 350 到 550 字），补充对应方法论或实操验证细节：「${
+              body.userOpinion || ""
+            }」`,
+            rewrite:
+              "换一个更有冲击力的角度重写这一整段（500 到 700 字），保留事实并强化方法拆解与实操细节，语气干练犀利，不要整齐排比。",
+          };
       const instruction = actionMap[body.action ?? "continue"];
       const prompt = [
         `文章主标题：${body.articleTitle || ""}`,
@@ -314,46 +364,78 @@ export async function POST(request: Request) {
 
       const raw = await callModel(
         body.provider,
-        `严格遵守以下口吻铁律：\n${rules}`,
+        english ? `${SYSTEM_PROMPT_EN}\n\n${rules}` : `${SYSTEM_PROMPT_ZH}\n\n${rules}`,
         prompt,
-        { timeoutMs: 60000, maxOutputTokens: 4096 }
+        { timeoutMs: 120000, maxOutputTokens: 8192 }
       );
       const text = sanitizeVoiceText(raw);
       return NextResponse.json({ content: text });
     }
 
     if (body.task === "localize-article" && body.articlePayload) {
-      const targetDesc =
-        body.targetLanguage === "en"
-          ? "idiomatic, punchy English for X (Twitter) English tech/finance readers (short sentences, strong opinion, zero AI fluff)"
-          : body.targetLanguage === "zh-TW"
-          ? "地道繁體中文（符合台灣/香港科技圈常用術語與閱讀習慣，禁用間隔號「·」）"
-          : "地道简体中文（干练短句，禁用间隔号「·」）";
+      const toEnglish = body.targetLanguage === "en";
+      const chineseAudience = body.targetLanguage === "zh-TW" ? "zh-TW" : "zh-CN";
+      const audienceRules = voiceRulesForAudience(
+        toEnglish ? "en" : chineseAudience,
+        body.voiceRules || ""
+      );
+      const scriptRule = toEnglish ? "" : scriptRuleFor(chineseAudience);
+      const stripped = {
+        activeTitle: body.articlePayload.activeTitle,
+        intro: body.articlePayload.intro,
+        sections: body.articlePayload.sections.map((section) => ({
+          heading: section.heading,
+          content: section.content,
+          imageCaption: section.imageCaption,
+        })),
+        cta: body.articlePayload.cta,
+      };
+      const targetDesc = toEnglish
+        ? "an idiomatic English X Article. The English body must be strictly longer than 3000 English words (3001 or more). If the source is shorter, expand the method, the steps, and the failure points until it clears that gate. Do not return a shorter article. Add a Simplified Chinese zhGloss for every paragraph. Do not publish the gloss. Do not stitch any previous gloss into the English body."
+        : body.targetLanguage === "zh-TW"
+        ? "地道繁體中文。正文漢字必須嚴格大於 3000 字（至少 3001 字）。原文更短時，把方法、步驟和踩坑補到超過 3000 字，不能交回兩千多字的縮寫。不要生成中文概要，也不要把原英文稿的 zhGloss 拼進正文。"
+        : "地道简体中文。正文汉字必须严格大于 3000 字（至少 3001 字）。原文更短时，把方法、步骤和踩坑补到超过 3000 字，不能交回两千多字的缩写。不要生成中文概要，也不要把原英文稿的 zhGloss 拼进正文。";
 
       const prompt = [
         `请将以下文章正文以及 5:2 封面图里的全部文字（包括主标题、副标题、角标、底部小字标签 pills 以及每张配图图注 imageCaption）全部地道改写/转换为：${targetDesc}。`,
-        `严禁删减、压缩或概括任何方法论步骤、实操细节和段落，必须完整保留原文全部深度与篇幅（如原文大于 3000 字/词，译文也必须保持同等深度与长度，不得偷工减料）；封面大标题要简短有力，coverPills 用空格分隔（保留原标签数量）。`,
+        `口吻：`,
+        audienceRules,
+        `严禁删减、压缩或概括任何方法论步骤、实操细节和段落。收束用可带走的结论或今天能做的一步，不要求评论。来源 0 到 3 条，不要编链接。`,
+        `封面主标题用完整 activeTitle。coverTitle 只是可选排版提示，不能覆盖 activeTitle。coverPills 用空格分隔（保留原标签数量）。`,
         "",
-        JSON.stringify(body.articlePayload),
+        JSON.stringify({
+          ...stripped,
+          cover: body.articlePayload.cover,
+        }),
         "",
-        `严格只返回同结构 JSON：{"activeTitle":"...","intro":"...","sections":[{"heading":"...","content":"...","imageCaption":"..."}],"cta":"...","coverTitle":"...","coverSubtitle":"...","coverBadge":"...","coverPills":"..."}`,
+        toEnglish
+          ? `严格只返回 JSON：{"activeTitle":"...","titleZhGloss":"...","intro":"...","introZhGloss":"...","sections":[{"heading":"...","headingZhGloss":"...","paragraphs":[{"id":"p-s1-1","text":"...","zhGloss":"..."}],"imageCaption":"..."}],"cta":"...","ctaZhGloss":"...","coverTitle":"...","coverSubtitle":"...","coverBadge":"...","coverPills":"..."}`
+          : `严格只返回 JSON：{"activeTitle":"...","intro":"...","sections":[{"heading":"...","paragraphs":[{"id":"p-s1-1","text":"..."}],"imageCaption":"..."}],"cta":"...","coverTitle":"...","coverSubtitle":"...","coverBadge":"...","coverPills":"..."}。不要输出 zhGloss，不要把原概要写进 text。`,
       ].join("\n");
 
       const raw = await callModel(
         body.provider,
-        `你是跨语区 X 深度长文改写编辑。${rules}`,
+        toEnglish
+          ? `${SYSTEM_PROMPT_EN}\n\n${audienceRules}`
+          : `${SYSTEM_PROMPT_ZH}\n\n${scriptRule}\n\n${audienceRules}`,
         prompt,
         { timeoutMs: 120000, maxOutputTokens: 16384 }
       );
       const parsed = extractJson(raw) as {
         activeTitle?: string;
+        titleZhGloss?: string;
         intro?: string;
+        introZhGloss?: string;
         sections?: Array<{
-          heading: string;
-          content: string;
+          heading?: string;
+          headingZhGloss?: string;
+          content?: string;
+          zhGloss?: string;
           imageCaption?: string;
+          paragraphs?: Array<{ id?: string; text?: string; en?: string; zhGloss?: string }>;
         }>;
         cta?: string;
+        ctaZhGloss?: string;
         coverTitle?: string;
         coverSubtitle?: string;
         coverBadge?: string;
@@ -371,18 +453,39 @@ export async function POST(request: Request) {
         localized: {
           titleCandidates: [sanitizeVoiceText(parsed.activeTitle)],
           activeTitle: sanitizeVoiceText(parsed.activeTitle),
+          titleZhGloss: toEnglish ? parsed.titleZhGloss?.trim() || undefined : undefined,
           intro: sanitizeVoiceText(parsed.intro || ""),
-          sections: (parsed.sections ?? []).map((s) => ({
-            heading: sanitizeVoiceText(s.heading || ""),
-            content: sanitizeVoiceText(s.content || ""),
-            imageCaption: s.imageCaption
-              ? sanitizeVoiceText(s.imageCaption)
-              : undefined,
-          })),
+          introZhGloss: toEnglish ? parsed.introZhGloss?.trim() || undefined : undefined,
+          sections: (parsed.sections ?? []).map((section, index) => {
+            const sourceRows =
+              section.paragraphs && section.paragraphs.length > 0
+                ? section.paragraphs
+                : [{ text: section.content || "", zhGloss: section.zhGloss }];
+            const paragraphs = sourceRows
+              .map((row, rowIndex) => {
+                const text = sanitizeVoiceText(row.text || row.en || "");
+                if (!text) return null;
+                return {
+                  id: row.id || `p-s${index + 1}-${rowIndex + 1}`,
+                  text,
+                  zhGloss: toEnglish ? row.zhGloss?.trim() || undefined : undefined,
+                };
+              })
+              .filter((row): row is { id: string; text: string; zhGloss: string | undefined } => Boolean(row));
+            return {
+              heading: sanitizeVoiceText(section.heading || ""),
+              headingZhGloss: toEnglish ? section.headingZhGloss?.trim() || undefined : undefined,
+              content: paragraphs.map((row) => row.text).join("\n\n"),
+              imageCaption: section.imageCaption ? sanitizeVoiceText(section.imageCaption) : undefined,
+              zhGloss: toEnglish
+                ? paragraphs.map((row) => row.zhGloss).filter(Boolean).join("\n") || undefined
+                : undefined,
+              paragraphs,
+            };
+          }),
           cta: sanitizeVoiceText(parsed.cta || ""),
-          coverTitle: parsed.coverTitle
-            ? sanitizeVoiceText(parsed.coverTitle)
-            : sanitizeVoiceText(parsed.activeTitle),
+          ctaZhGloss: toEnglish ? parsed.ctaZhGloss?.trim() || undefined : undefined,
+          coverTitle: parsed.coverTitle ? sanitizeVoiceText(parsed.coverTitle) : undefined,
           coverSubtitle: parsed.coverSubtitle
             ? sanitizeVoiceText(parsed.coverSubtitle)
             : undefined,
@@ -398,13 +501,22 @@ export async function POST(request: Request) {
     }
 
     if (body.task === "cover-copy") {
-      const prompt = [
-        `请根据以下文章主题，生成一套全新的 5:2 封面短文案（不要重复旧文案，要短狠准有冲击力，禁用间隔号「·」）：`,
-        `文章标题：${body.articleTitle || body.topic || "AI 行业深度判断"}`,
-        body.sectionContent ? `核心内容：${body.sectionContent.slice(0, 400)}` : "",
-        "",
-        `严格只返回 JSON：{"title":"8到16字中文冲击大标题","subtitle":"12到24字中文副标题","badge":"2到8字角标"}`,
-      ].join("\n");
+      const english = body.targetAudience === "en";
+      const prompt = english
+        ? [
+            "Write a new 5:2 cover for this English X Article.",
+            `Title: ${body.articleTitle || body.topic || "A falsifiable claim"}`,
+            body.sectionContent ? `Core: ${body.sectionContent.slice(0, 400)}` : "",
+            "",
+            `Return JSON only: {"title":"3 to 7 English words with an object and a judgment","subtitle":"6 to 12 English words on the stake","badge":"2 to 4 words"}`,
+          ].join("\n")
+        : [
+            `请根据以下文章主题，生成一套全新的 5:2 封面短文案（不要重复旧文案，要短狠准有冲击力，禁用间隔号「·」）：`,
+            `文章标题：${body.articleTitle || body.topic || "AI 行业深度判断"}`,
+            body.sectionContent ? `核心内容：${body.sectionContent.slice(0, 400)}` : "",
+            "",
+            `严格只返回 JSON：{"title":"8到16字中文冲击大标题","subtitle":"12到24字中文副标题","badge":"2到8字角标"}`,
+          ].join("\n");
 
       const raw = await callModel(
         body.provider,

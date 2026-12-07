@@ -68,6 +68,40 @@ export function getContentModeMeta(mode: ContentMode): ContentModeMeta {
   return CONTENT_MODES.find((m) => m.id === mode) ?? CONTENT_MODES[0];
 }
 
+const ENGLISH_CLAIM_HEADINGS: Record<ContentMode, string[]> = {
+  rewrite: [
+    "The popular reading misses the mechanism",
+    "What actually changes for the person doing the work",
+    "The part you can check tomorrow",
+  ],
+  "tool-review": [
+    "The job this tool actually takes",
+    "What breaks when you try it on a real task",
+    "Who should skip it",
+  ],
+  "industry-news": [
+    "The claim, and why it is not obvious",
+    "The evidence that holds the claim up",
+    "The strongest objection, answered",
+  ],
+  "agent-review": [
+    "What the agent is actually for",
+    "What it did on a task I can name",
+    "Where it still needs a person",
+  ],
+};
+
+export function defaultSectionsForAudience(
+  mode: ContentMode,
+  audience: "zh-CN" | "zh-TW" | "en" | undefined
+): Array<{ heading: string; placeholder: string }> {
+  if (audience !== "en") return getContentModeMeta(mode).defaultSections;
+  return ENGLISH_CLAIM_HEADINGS[mode].map((heading) => ({
+    heading,
+    placeholder: "One claim, a scene, and a source you can open.",
+  }));
+}
+
 export function createSampleProject(): ArticleProject {
   return {
     id: "sample-tool-review",

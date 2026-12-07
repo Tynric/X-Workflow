@@ -20,11 +20,12 @@ import {
   X,
 } from "lucide-react";
 import { ScreenshotEditorModal } from "@/components/ScreenshotEditorModal";
+import { finishArticleHandoff } from "@/lib/articleHandoff";
 import {
   extractImagePlaceholders,
   formatEvidencePlaceholder,
 } from "@/lib/evidenceImages";
-import { validateProviderConfig } from "@/lib/providers";
+import { AI_PROVIDER_IDS, validateProviderConfig } from "@/lib/providers";
 import {
   countArticleChars,
   countEnglishWords,
@@ -39,6 +40,28 @@ import { checkVoiceViolations, sanitizeVoiceText } from "@/lib/styleRules";
 import { needsChineseTranslation } from "@/lib/topicSummary";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
+
+function GlossField({
+  value,
+  onCommit,
+  enabled,
+}: {
+  value: string;
+  onCommit: (next: string) => void;
+  enabled: boolean;
+}) {
+  if (!enabled && !value) return null;
+  return (
+    <label className="block text-xs text-zinc-500">
+      中文概要（仅作者可见）
+      <input
+        value={value}
+        onChange={(event) => onCommit(event.target.value)}
+        className="mt-1 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-xs text-zinc-700"
+      />
+    </label>
+  );
+}
 
 interface StepDraftProps {
   onOpenSettings: () => void;
@@ -60,6 +83,7 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
     undoLastChange,
     autoFillDraftFromIntel,
     applyGeneratedDraft,
+    updateCover,
   } = useWorkflowStore();
 
   const { collabMode, activeProvider, providers, author } = useSettingsStore();
@@ -91,15 +115,22 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [titleGlossMap, setTitleGlossMap] = useState<Record<string, string>>({});
+  const [sectionPasteId, setSectionPasteId] = useState<string | null>(null);
+  const [sectionPaste, setSectionPaste] = useState("");
+
+  const draftPrompt = buildDraftPrompt({ project, author });
 
   // Auto-fetch concise Chinese gloss for English main/candidate titles so user can verify direction at a glance
   useEffect(() => {
     const titlesToCheck = [
+      project.intro,
+      ...project.sections.map((section) => section.content),
+      project.cta,
       project.activeTitle,
-      ...(project.titleCandidates ?? []),
     ]
-      .map((t) => t.trim())
-      .filter((t) => needsChineseTranslation(t) && !titleGlossMap[t]);
+      .map((t) => t.trim().slice(0, 220))
+      .filter((t) => needsChineseTranslation(t) && !titleGlossMap[t])
+      .slice(0, 8);
 
     if (titlesToCheck.length === 0) return;
 
@@ -121,7 +152,7 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
     return () => {
       cancelled = true;
     };
-  }, [project.activeTitle, project.titleCandidates, titleGlossMap]);
+  }, [project.activeTitle, project.intro, project.cta, project.sections, titleGlossMap]);
 
   const combinedText = [
     project.activeTitle,
@@ -149,6 +180,10 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
         content: sanitizeVoiceText(sec.content),
       });
     }
+    updateCover({
+      title: sanitizeVoiceText(project.cover.title),
+      subtitle: sanitizeVoiceText(project.cover.subtitle),
+    });
   };
 
   const handleApiGenerate = async () => {
@@ -175,7 +210,7 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
           },
           prompt,
           voiceRules: author.voiceRules,
-          targetAudience: project.targetAudience ?? "zh-CN",
+          targetAudience: project.targetAudience,
         }),
       });
       const data = (await res.json()) as {
@@ -187,12 +222,30 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
         return;
       }
       applyGeneratedDraft(data.draft);
+      await finishArticleHandoff();
     } catch {
       setErrorMsg("网络请求失败 请检查网络或 API Base URL");
     } finally {
       setGenerating(false);
     }
   };
+
+  const webPasteRequested = useWorkflowStore((state) => state.webPasteRequested);
+
+  useEffect(() => {
+    if (!webPasteRequested) return;
+    setShowPasteBox(true);
+    useWorkflowStore.getState().setWebPasteRequested(false);
+  }, [webPasteRequested]);
+
+  useEffect(() => {
+    const state = useWorkflowStore.getState();
+    if (state.pendingApiGenerate) {
+      state.setPendingApiGenerate(false);
+      if (isApiReady) void handleApiGenerate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleAutoFindImages = async () => {
     setFindingImages(true);
@@ -349,6 +402,7 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
         body: JSON.stringify({
           task: "section-assist",
           action,
+          targetAudience: project.targetAudience,
           provider: {
             id: currentProvider.id,
             protocol: currentProvider.protocol,
@@ -392,28 +446,120 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
     }
   };
 
-  const handleCopyPrompt = async () => {
-    const prompt = buildDraftPrompt({ project, author });
+  const handleRewriteParagraph = async (
+    sectionId: string,
+    userNote?: string,
+    paragraphId?: string
+  ) => {
+    const sec = project.sections.find((section) => section.id === sectionId);
+    if (!sec) return;
+    if (!isApiReady) {
+      setSectionPasteId(sectionId);
+      setSectionPaste("");
+      return;
+    }
+    const paragraph =
+      sec.paragraphs?.find((item) => item.id === paragraphId) || sec.paragraphs?.[0];
+    setSectionBusyId(sectionId);
     try {
-      await navigator.clipboard.writeText(prompt);
-      setCopiedPrompt(true);
-      setShowPasteBox(true);
-      setTimeout(() => setCopiedPrompt(false), 2000);
-    } catch {
-      setCopiedPrompt(false);
+      const res = await fetch("/api/ai/ideate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          task: "rewrite-paragraph",
+          targetAudience: project.targetAudience,
+          provider: {
+            id: currentProvider.id,
+            protocol: currentProvider.protocol,
+            apiKey: currentProvider.apiKey,
+            baseUrl: currentProvider.baseUrl,
+            model: currentProvider.model,
+          },
+          voiceRules: author.voiceRules,
+          articleTitle: project.activeTitle,
+          sectionHeading: sec.heading,
+          paragraphId: paragraph?.id || `${sectionId}-1`,
+          paragraphText: paragraph?.text || sec.content,
+          paragraphGloss: project.targetAudience === "en" ? paragraph?.zhGloss || sec.zhGloss : undefined,
+          userNote,
+          sourcesJson: JSON.stringify(project.firstReplyLinks ?? []),
+          articleContext: project.sections.map((section) => section.content).join("\n\n"),
+        }),
+      });
+      const data = (await res.json()) as {
+        paragraph?: { en?: string; text?: string; zhGloss?: string };
+        error?: string;
+      };
+      const next = data.paragraph?.text || data.paragraph?.en;
+      if (!res.ok || !next) {
+        setErrorMsg(data.error || "这一段没有改成");
+        return;
+      }
+      pushUndoSnapshot("重写本段前");
+      const english = project.targetAudience === "en";
+      const current = sec.paragraphs?.length
+        ? sec.paragraphs
+        : [{ id: paragraph?.id || `${sectionId}-1`, text: sec.content, zhGloss: sec.zhGloss }];
+      const targetId = paragraph?.id || current[0].id;
+      const paragraphs = current.map((item) =>
+        item.id === targetId
+          ? {
+              ...item,
+              text: next.trim(),
+              zhGloss: english ? data.paragraph?.zhGloss : undefined,
+            }
+          : item
+      );
+      updateSection(sectionId, {
+        content: paragraphs.map((item) => item.text).join("\n\n"),
+        zhGloss: english
+          ? paragraphs.map((item) => item.zhGloss).filter(Boolean).join("\n") || undefined
+          : undefined,
+        paragraphs,
+      });
+    } finally {
+      setSectionBusyId(null);
     }
   };
 
-  const handleParsePasted = () => {
+  const applySectionReplacement = (sectionId: string, raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = parseDraftFromAIResponse(trimmed);
+    const next = parsed.ok
+      ? parsed.draft.sections.find((section) => section.content.trim())?.content ||
+        parsed.draft.intro
+      : trimmed.replace(/^(段落|正文|content)\s*[:：]\s*/i, "");
+    if (!next.trim()) return;
+    pushUndoSnapshot("重写这一段前");
+    updateSection(sectionId, { content: next.trim() });
+    setSectionPasteId(null);
+    setSectionPaste("");
+  };
+
+  const handleCopyPrompt = async () => {
+    setShowPasteBox(true);
+    try {
+      await navigator.clipboard.writeText(draftPrompt);
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 2000);
+    } catch {
+      setCopiedPrompt(false);
+      setErrorMsg("浏览器没有写入剪贴板，下面的 Prompt 可以直接选中复制。");
+    }
+  };
+
+  const handleParsePasted = async () => {
     setErrorMsg(null);
     const parsed = parseDraftFromAIResponse(pasteText);
-    if (!parsed) {
-      setErrorMsg("粘贴内容为空 请粘贴 AI 生成的 JSON 或 Markdown 文章");
+    if (!parsed.ok) {
+      setErrorMsg(`${parsed.reason} 原文仍留在输入框。`);
       return;
     }
-    applyGeneratedDraft(parsed);
+    applyGeneratedDraft(parsed.draft);
     setPasteText("");
     setShowPasteBox(false);
+    await finishArticleHandoff();
   };
 
   const handleCopyFirstReplyLinks = async () => {
@@ -442,7 +588,11 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
               ）
             </div>
             <p className="text-xs text-zinc-500">
-              基于全面资料生成长文与多版标题 每段支持续写 加我的观点 换一版 截图脱敏
+              {isApiReady
+                ? "基于全面资料生成长文与多版标题 每段支持续写 加我的观点 换一版 截图脱敏"
+                : `没有 ${currentProvider.shortName} API Key。复制 Prompt 到网页版，再把全文贴回，标题、正文、结尾和封面会分开填好。当前约 ${totalChars} 字${
+                    totalChars < 800 ? "，还是提纲，贴回全文后才算可发布长文。" : "。"
+                  }`}
             </p>
           </div>
 
@@ -548,14 +698,38 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
 
         {showPasteBox && (
           <div className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-medium text-zinc-800">
+                网页版 Prompt（可直接选中复制）
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {AI_PROVIDER_IDS.map((id) => (
+                  <a
+                    key={id}
+                    href={providers[id].webUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-full border border-zinc-200 px-2 py-0.5 text-[11px] text-zinc-600 hover:border-indigo-300 hover:text-indigo-700"
+                  >
+                    打开 {providers[id].shortName}
+                  </a>
+                ))}
+              </div>
+            </div>
+            <textarea
+              readOnly
+              rows={8}
+              value={draftPrompt}
+              className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-[11px] leading-relaxed text-zinc-700 focus:outline-none"
+            />
             <div className="text-xs text-zinc-500">
-              把 Grok / Gemini / ChatGPT / Muse 网页版生成的结果粘贴到这里 自动去间隔号并拆分全文：
+              把结果贴到下面。JSON，或「标题： / 备选标题： / 引言： / ## 小标题 / 结尾： / 封面标题：」都会拆开填入。
             </div>
             <textarea
               rows={5}
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
-              placeholder="粘贴 AI 生成的 JSON 或 Markdown 全文..."
+              placeholder="粘贴 AI 生成的 JSON 或带标签的全文..."
               className="w-full rounded-lg border border-zinc-200 bg-zinc-50/50 px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
             />
             <div className="flex justify-end gap-2">
@@ -568,7 +742,7 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
               </button>
               <button
                 type="button"
-                onClick={handleParsePasted}
+                onClick={() => void handleParsePasted()}
                 className="rounded-lg bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-zinc-800"
               >
                 解析并填充全文
@@ -626,11 +800,11 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
           className="w-full border-b border-zinc-200 bg-transparent pb-3 text-xl font-semibold text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none"
         />
 
-        {(project.titleZhGloss || titleGlossMap[project.activeTitle.trim()]) && (
-          <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 px-3 py-1.5 text-xs text-indigo-800">
-            <span className="font-medium">中文概要（仅作者可见）：</span>
-            {project.titleZhGloss || titleGlossMap[project.activeTitle.trim()]}
-          </div>
+        {project.targetAudience === "en" &&
+          (project.titleZhGloss || titleGlossMap[project.activeTitle.trim()]) && (
+          <p className="text-xs text-zinc-500">
+            中文概要（仅作者可见）：{project.titleZhGloss || titleGlossMap[project.activeTitle.trim()]}
+          </p>
         )}
 
         {project.titleCandidates.length > 0 && (
@@ -651,7 +825,7 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
                   <div className="truncate">
                     标题 {idx + 1}：{title}
                   </div>
-                  {gloss && (
+                  {project.targetAudience === "en" && gloss && (
                     <div className="mt-0.5 truncate text-[11px] font-normal text-zinc-500">
                       {gloss}
                     </div>
@@ -676,12 +850,15 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
           placeholder="第一句直接摆判断或内容..."
           className="w-full rounded-xl border border-zinc-200 bg-zinc-50/50 px-3.5 py-3 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
         />
-        {project.introZhGloss && (
-          <p className="rounded-lg border border-indigo-100 bg-indigo-50/35 px-3 py-1.5 text-xs text-indigo-800">
-            <span className="font-medium">开头中文概要（不进发布正文）：</span>
-            {project.introZhGloss}
-          </p>
-        )}
+        <GlossField
+          enabled={project.targetAudience === "en"}
+          value={project.introZhGloss || titleGlossMap[project.intro.trim().slice(0, 220)] || ""}
+          onCommit={(introZhGloss) => {
+            useWorkflowStore.setState((state) => ({
+              project: { ...state.project, introZhGloss },
+            }));
+          }}
+        />
       </section>
 
       {/* Sections with Continue / Add Opinion / Rewrite / Screenshot Redaction */}
@@ -752,6 +929,64 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
                   </button>
                 </div>
 
+                {section.paragraphs && section.paragraphs.length > 0 ? (
+                  <div className="space-y-3">
+                    {section.paragraphs.map((paragraph) => (
+                      <div key={paragraph.id} className="space-y-2 rounded-xl bg-zinc-50/60 p-3">
+                        <textarea
+                          rows={4}
+                          value={paragraph.text}
+                          onChange={(event) => {
+                            const paragraphs = section.paragraphs!.map((item) =>
+                              item.id === paragraph.id ? { ...item, text: event.target.value } : item
+                            );
+                            updateSection(section.id, {
+                              paragraphs,
+                              content: paragraphs.map((item) => item.text).join("\n\n"),
+                            });
+                          }}
+                          className="w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm leading-relaxed"
+                        />
+                        <GlossField
+                          enabled={project.targetAudience === "en"}
+                          value={paragraph.zhGloss || ""}
+                          onCommit={(zhGloss) => {
+                            const paragraphs = section.paragraphs!.map((item) =>
+                              item.id === paragraph.id ? { ...item, zhGloss } : item
+                            );
+                            updateSection(section.id, {
+                              paragraphs,
+                              zhGloss: paragraphs.map((item) => item.zhGloss).filter(Boolean).join("\n"),
+                            });
+                          }}
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleRewriteParagraph(section.id, undefined, paragraph.id)}
+                            className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-700"
+                          >
+                            重写本段
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (opinionSectionId === paragraph.id && opinionDraft.trim()) {
+                                void handleRewriteParagraph(section.id, opinionDraft, paragraph.id);
+                                return;
+                              }
+                              setOpinionSectionId(paragraph.id);
+                            }}
+                            className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-medium text-indigo-700"
+                          >
+                            按意见改本段
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {section.paragraphs && section.paragraphs.length > 0 ? null : (
                 <textarea
                   rows={5}
                   value={section.content}
@@ -760,6 +995,16 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
                   }
                   placeholder="具体场景举例讲清机制与影响..."
                   className="w-full rounded-xl border border-zinc-200 bg-zinc-50/40 px-3.5 py-3 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+                )}
+                <GlossField
+                  enabled={project.targetAudience === "en"}
+                  value={
+                    section.zhGloss ||
+                    titleGlossMap[section.content.trim().slice(0, 220)] ||
+                    ""
+                  }
+                  onCommit={(zhGloss) => updateSection(section.id, { zhGloss })}
                 />
 
                 {(section.headingZhGloss || section.contentZhGloss) && (
@@ -824,6 +1069,27 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
 
                   <button
                     type="button"
+                    onClick={() => void handleRewriteParagraph(section.id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-700"
+                  >
+                    重写本段
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (opinionSectionId === section.id && opinionDraft.trim()) {
+                        void handleRewriteParagraph(section.id, opinionDraft);
+                        return;
+                      }
+                      setOpinionSectionId(section.id);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-medium text-indigo-700"
+                  >
+                    按意见改本段
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setScreenshotSectionId(section.id)}
                     className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
                   >
@@ -839,8 +1105,11 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
                       const marker = formatEvidencePlaceholder(
                         nextIdx,
                         section.heading
-                          ? `${section.heading} 证据图`
-                          : undefined
+                          ? project.targetAudience === "en"
+                            ? `${section.heading}: what this shows`
+                            : `${section.heading} 证据图`
+                          : undefined,
+                        project.targetAudience
                       );
                       const base = section.content.trimEnd();
                       updateSection(section.id, {
@@ -853,6 +1122,25 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
                     插入证据图占位
                   </button>
                 </div>
+
+                {sectionPasteId === section.id && (
+                  <div className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2">
+                    <textarea
+                      rows={4}
+                      value={sectionPaste}
+                      onChange={(event) => setSectionPaste(event.target.value)}
+                      placeholder="只贴这一段的新英文，不会覆盖其他段落"
+                      className="w-full rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => applySectionReplacement(section.id, sectionPaste)}
+                      className="rounded-lg bg-zinc-900 px-3 py-1.5 text-xs text-white"
+                    >
+                      替换这一段
+                    </button>
+                  </div>
+                )}
 
                 {/* Inline My Opinion Input */}
                 {showOpinionInput && (
@@ -970,12 +1258,15 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
           placeholder="一句冷静有力的结论收束..."
           className="w-full rounded-xl border border-zinc-200 bg-zinc-50/50 px-3.5 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
         />
-        {project.ctaZhGloss && (
-          <p className="rounded-lg border border-indigo-100 bg-indigo-50/35 px-3 py-1.5 text-xs text-indigo-800">
-            <span className="font-medium">收束中文概要（不进发布正文）：</span>
-            {project.ctaZhGloss}
-          </p>
-        )}
+        <GlossField
+          enabled={project.targetAudience === "en"}
+          value={project.ctaZhGloss || titleGlossMap[project.cta.trim().slice(0, 220)] || ""}
+          onCommit={(ctaZhGloss) => {
+            useWorkflowStore.setState((state) => ({
+              project: { ...state.project, ctaZhGloss },
+            }));
+          }}
+        />
       </section>
 
       {/* Key reference links (max 3, appended directly at the end of article body) */}

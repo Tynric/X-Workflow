@@ -29,6 +29,7 @@ import {
   formatFigureMarker,
   formatXArticleBodyOnly,
   formatXArticleHtml,
+  buildXExtensionPayload,
   formatXPostBody,
   runPublishChecks,
 } from "@/lib/publishing";
@@ -41,13 +42,14 @@ import { useWorkflowStore } from "@/store/useWorkflowStore";
 export function StepExport() {
   const {
     project,
+    handoffNotice,
     undoStack,
     undoLastChange,
     setActiveTitle,
+    updateCover,
     setIntro,
     setCta,
     updateSection,
-    updateCover,
     applyLocalizedVersion,
   } = useWorkflowStore();
   const { author, collabMode, activeProvider, providers } = useSettingsStore();
@@ -107,6 +109,10 @@ export function StepExport() {
         content: sanitizeVoiceText(sec.content),
       });
     }
+    updateCover({
+      title: sanitizeVoiceText(project.cover.title),
+      subtitle: sanitizeVoiceText(project.cover.subtitle),
+    });
   };
 
   const isEnglish = project.targetAudience === "en";
@@ -139,6 +145,7 @@ export function StepExport() {
             model: currentProvider.model,
           },
           voiceRules: author.voiceRules,
+          targetAudience: targetLanguage,
           articlePayload: {
             activeTitle: project.activeTitle,
             intro: project.intro,
@@ -170,7 +177,6 @@ export function StepExport() {
       }
       applyLocalizedVersion(targetLanguage, data.localized);
 
-      // Immediately re-render the 5:2 cover PNG with the translated cover text, badge, and pills
       const latestCover = useWorkflowStore.getState().project.cover;
       const renderedCover = await renderCoverOffscreen(
         latestCover,
@@ -180,10 +186,19 @@ export function StepExport() {
         updateCover({ dataUrl: renderedCover });
       }
 
-      setLocalizeNotice(
+      const lengthMiss = runPublishChecks(useWorkflowStore.getState().project).items.find(
+        (item) =>
+          !item.passed &&
+          (item.id === "body-completeness" || item.id === "en-longform-words")
+      );
+      const switched =
         targetLanguage === "en"
           ? "已切换为英文版：标题、正文、图注与 5:2 封面图（含副标题、角标、底部小标签）已同步更新"
-          : "已切换为中文版：标题、正文、图注与 5:2 封面图（含副标题、角标、底部小标签）已同步更新"
+          : "已切换为中文版：标题、正文、图注与 5:2 封面图（含副标题、角标、底部小标签）已同步更新";
+      setLocalizeNotice(
+        lengthMiss
+          ? `${switched} 没过目标语区的篇幅门槛：${lengthMiss.detail}`
+          : switched
       );
     } finally {
       setLocalizing(false);
@@ -240,6 +255,8 @@ export function StepExport() {
     bodyPlain: string;
     coverDataUrl?: string;
     firstReplyLinks?: string[];
+    bodyImages?: Array<{ filename: string; dataUrl: string; marker: string }>;
+    autoFilled: false;
   }) => {
     return new Promise<boolean>((resolve) => {
       let settled = false;
@@ -268,14 +285,9 @@ export function StepExport() {
       void handleExportLocalAssetPack();
     }
     // 2. Push structured payload to Chrome extension and wait for storage ack (with 500ms fallback) in parallel with clipboard copy
+    const extensionPayload = buildXExtensionPayload(project, xBodyHtml, xBodyOnly);
     await Promise.all([
-      pushPayloadToExtensionAndWait({
-        title: project.activeTitle.trim(),
-        bodyHtml: xBodyHtml,
-        bodyPlain: xBodyOnly,
-        coverDataUrl,
-        firstReplyLinks: project.firstReplyLinks ?? [],
-      }),
+      pushPayloadToExtensionAndWait(extensionPayload),
       copyRichArticleBody(),
     ]);
     // 3. Open X Articles composer after storage write is confirmed
@@ -321,6 +333,7 @@ export function StepExport() {
             dataUrl: img.dataUrl,
           })),
           openInFinder: true,
+          targetAudience: project.targetAudience,
         }),
       });
       const data = (await res.json()) as {
@@ -398,6 +411,23 @@ export function StepExport() {
             </button>
           )}
         </div>
+
+        {report.items
+          .filter(
+            (item) =>
+              !item.passed &&
+              (item.id === "body-completeness" ||
+                item.id === "en-longform-words" ||
+                item.id === "hollow-sections")
+          )
+          .map((item) => (
+            <p
+              key={`miss-${item.id}`}
+              className="rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900"
+            >
+              没过篇幅门槛：{item.label}。{item.detail}
+            </p>
+          ))}
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {report.items.map((item) => (
@@ -505,7 +535,7 @@ export function StepExport() {
               一键去 X 平台写文章（自动分标题 + H2 小标题 + 5:2 封面）
             </h3>
             <p className="mt-1 text-xs text-zinc-600">
-              已升级为 **富文本 HTML 复制**（粘贴到「开始撰写」自动识别 H2 小标题与分段），加载本机 Chrome 扩展后可全自动填入标题、正文与 5:2 封面。
+              这一步会填入标题、正文、封面和配图。还差一步：在 X 的页面上点发布。配图如果没自动插上，需要你手动上传。
             </p>
           </div>
           <span
@@ -524,13 +554,20 @@ export function StepExport() {
           <button
             type="button"
             onClick={() => void handleCopyAndOpenXArticles()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-zinc-800"
+            disabled={!report.ready}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {extensionReady
-              ? "一键全自动填入 X 文章"
-              : "复制富文本正文并去 X 写文章"}
+            填入编辑器，配图可能需手动上传，需在 X 上自行点发布
             <ExternalLink className="h-3.5 w-3.5" />
           </button>
+          {!report.ready && (
+            <p className="w-full text-xs text-amber-800">
+              发稿核查未通过，已停用填入 X。先写成完整长文后再交接。
+            </p>
+          )}
+          {handoffNotice && (
+            <p className="w-full text-xs text-zinc-600">{handoffNotice}</p>
+          )}
 
           <button
             type="button"
@@ -612,7 +649,7 @@ export function StepExport() {
                 <a
                   key={img.index}
                   href={img.dataUrl}
-                  download={`${formatFigureFileStem(i + 1)}.png`}
+                  download={`${formatFigureFileStem(i + 1, project.targetAudience)}.png`}
                   className="group flex flex-col items-center gap-1 rounded-lg border border-zinc-200 p-1.5 transition hover:border-indigo-400"
                 >
                   <img
@@ -637,7 +674,7 @@ export function StepExport() {
             <ol className="mt-2 list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-zinc-500">
               <li>在 Chrome 地址栏打开 <code className="rounded bg-zinc-100 px-1 text-zinc-800">chrome://extensions</code>，打开右上角「开发者模式」。</li>
               <li>点击「加载已解压的扩展程序」，选择项目里的 <code className="rounded bg-zinc-100 px-1 text-zinc-800">X-Workflow/chrome-extension</code> 文件夹。</li>
-              <li>刷新本页后上方会变为「自动填稿扩展已连接」，点「一键全自动填入 X 文章」即可全自动填完。</li>
+              <li>刷新本页后上方会变为「自动填稿扩展已连接」。填入成功也要在 X 上自行点发布；配图失败时不会被记成已自动完成。</li>
             </ol>
           </details>
         )}

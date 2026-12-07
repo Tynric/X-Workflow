@@ -8,10 +8,10 @@ interface StepIndicatorProps {
 }
 
 const STEPS: Array<{ step: WorkflowStep; label: string }> = [
-  { step: 1, label: "选题" },
-  { step: 2, label: "AI 写稿" },
-  { step: 3, label: "视觉" },
-  { step: 4, label: "导出" },
+  { step: 1, label: "推荐" },
+  { step: 2, label: "成稿" },
+  { step: 3, label: "配图" },
+  { step: 4, label: "发布" },
 ];
 
 export function StepIndicator({
