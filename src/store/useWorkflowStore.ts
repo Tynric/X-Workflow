@@ -97,6 +97,10 @@ export interface WorkflowState {
   commitIntelAndStartDraft: () => void;
   autoFillDraftFromIntel: () => void;
   applyGeneratedDraft: (payload: GeneratedDraftPayload) => void;
+  applyLocalizedVersion: (
+    targetLanguage: TargetAudience,
+    payload: GeneratedDraftPayload & { coverBadge?: string; coverPills?: string }
+  ) => void;
   setMode: (mode: ContentMode) => void;
   updateBrief: (
     patch: Partial<
@@ -582,6 +586,9 @@ export const useWorkflowStore = create<WorkflowState>()(
               ...state.project,
               selectedHotTopic: topic,
               topicKeyword: topic.title,
+              titleZhGloss: undefined,
+              introZhGloss: undefined,
+              ctaZhGloss: undefined,
               angleOptions: buildAngleOptions(label),
               formatSuggestions: buildDefaultFormatSuggestions(label),
               topicStage: "angle",
@@ -781,6 +788,7 @@ export const useWorkflowStore = create<WorkflowState>()(
               sections: draft.sections.map((s, idx) => ({
                 id: `sec-ai-${idx + 1}-${Date.now()}`,
                 heading: s.heading,
+                headingZhGloss: s.headingZhGloss,
                 content: s.content,
                 imageCaption: s.imageCaption,
                 zhGloss: english ? s.zhGloss : undefined,
@@ -793,6 +801,70 @@ export const useWorkflowStore = create<WorkflowState>()(
                 ...state.project.cover,
                 title: draft.activeTitle,
                 subtitle: draft.coverSubtitle || "",
+              },
+              updatedAt: nowIso(),
+            },
+          };
+        }),
+
+      applyLocalizedVersion: (targetLanguage, payload) =>
+        set((state) => {
+          const english = targetLanguage === "en";
+          const prevSections = state.project.sections;
+          const nextSections =
+            payload.sections.length > 0
+              ? payload.sections.map((s, idx) => {
+                  const prev = prevSections[idx];
+                  const paragraphs = (s.paragraphs ?? []).map((paragraph) => ({
+                    ...paragraph,
+                    zhGloss: english ? paragraph.zhGloss : undefined,
+                  }));
+                  return {
+                    id: prev?.id || makeSectionId("sec-loc", idx),
+                    heading: s.heading,
+                    headingZhGloss: english ? s.headingZhGloss : undefined,
+                    content: s.content,
+                    zhGloss: english ? s.zhGloss : undefined,
+                    paragraphs: paragraphs.length > 0 ? paragraphs : undefined,
+                    imageCaption: s.imageCaption ?? prev?.imageCaption,
+                    imageDataUrl: prev?.imageDataUrl,
+                    imageSourceUrl: prev?.imageSourceUrl,
+                    imageSourceTitle: prev?.imageSourceTitle,
+                    imageIsManual: prev?.imageIsManual,
+                    redBoxCount: prev?.redBoxCount,
+                  };
+                })
+              : prevSections;
+
+          return {
+            undoStack: pushUndo(
+              state.undoStack,
+              targetLanguage === "en" ? "切换英文版前" : "切换中文版前",
+              state.project
+            ),
+            project: {
+              ...state.project,
+              targetAudience: targetLanguage,
+              titleCandidates: payload.titleCandidates.length
+                ? payload.titleCandidates
+                : [payload.activeTitle],
+              activeTitle: payload.activeTitle,
+              titleZhGloss: english ? payload.titleZhGloss : undefined,
+              intro: payload.intro,
+              introZhGloss: english ? payload.introZhGloss : undefined,
+              sections: nextSections,
+              cta: payload.cta,
+              ctaZhGloss: english ? payload.ctaZhGloss : undefined,
+              cover: {
+                ...state.project.cover,
+                title: payload.activeTitle,
+                subtitle:
+                  payload.coverSubtitle ?? state.project.cover.subtitle,
+                badge: payload.coverBadge ?? state.project.cover.badge,
+                pills:
+                  payload.coverPills !== undefined
+                    ? payload.coverPills
+                    : state.project.cover.pills,
               },
               updatedAt: nowIso(),
             },

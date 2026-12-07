@@ -135,19 +135,21 @@ function wrapText(
   text: string,
   maxWidth: number
 ): string[] {
-  const chars = Array.from(text);
+  // Split into word tokens for Latin/English so words like "changing" never break mid-word,
+  // while CJK characters still wrap cleanly character by character.
+  const tokens = text.match(/[A-Za-z0-9'’-]+\s*|./g) ?? Array.from(text);
   const lines: string[] = [];
   let line = "";
-  for (const ch of chars) {
-    const test = line + ch;
-    if (ctx.measureText(test).width > maxWidth && line.length > 0) {
-      lines.push(line);
-      line = ch;
+  for (const tok of tokens) {
+    const test = line + tok;
+    if (ctx.measureText(test.trimEnd()).width > maxWidth && line.trim().length > 0) {
+      lines.push(line.trimEnd());
+      line = tok.trimStart();
     } else {
       line = test;
     }
   }
-  if (line) lines.push(line);
+  if (line.trim()) lines.push(line.trimEnd());
   return lines.slice(0, 3);
 }
 

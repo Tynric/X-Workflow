@@ -134,9 +134,9 @@ export function countAttachedImages(project: ArticleProject): number {
 
 export function formatFigureMarker(
   figNumber: number,
-  audience?: ArticleProject["targetAudience"]
+  audience?: ArticleProject["targetAudience"] | boolean
 ): string {
-  if (audience === "en") return `Figure ${figNumber}`;
+  if (audience === "en" || audience === true) return `(Figure ${figNumber})`;
   const label =
     figNumber >= 1 && figNumber <= 10 ? CN_NUMS[figNumber] : String(figNumber);
   return `（图${label}）`;
@@ -204,6 +204,10 @@ const AUTHORITATIVE_DOMAINS = [
  * (Step 2 editor, Step 4 pre-flight checks, and Drafts modal).
  * Counts non-whitespace characters of title, intro, sections, and CTA only.
  */
+export function countEnglishWords(project: ArticleProject): number {
+  return countArticleWords(project);
+}
+
 export function countArticleWords(project: ArticleProject): number {
   const combined = [
     project.activeTitle || "",
@@ -364,7 +368,7 @@ export function formatXPostBody(project: ArticleProject): string {
   }
   const keyLinks = (project.firstReplyLinks ?? []).filter(Boolean).slice(0, 3);
   if (keyLinks.length > 0) {
-    parts.push(`${audience === "en" ? "Sources" : "参考出处"}\n${keyLinks.join("\n")}`);
+    parts.push(`${audience === "en" ? "References" : "参考出处"}\n${keyLinks.join("\n")}`);
   }
   return parts.join("\n\n").trim();
 }
@@ -406,7 +410,7 @@ export function formatXArticleBodyOnly(project: ArticleProject): string {
   }
   const keyLinks = (project.firstReplyLinks ?? []).filter(Boolean).slice(0, 3);
   if (keyLinks.length > 0) {
-    parts.push(`${audience === "en" ? "Sources" : "参考出处"}\n${keyLinks.join("\n")}`);
+    parts.push(`${audience === "en" ? "References" : "参考出处"}\n${keyLinks.join("\n")}`);
   }
   return parts.join("\n\n").trim();
 }
@@ -461,7 +465,7 @@ export function formatXArticleHtml(project: ArticleProject): string {
 
   const keyLinks = (project.firstReplyLinks ?? []).filter(Boolean).slice(0, 3);
   if (keyLinks.length > 0) {
-    blocks.push(`<h2>${audience === "en" ? "Sources" : "参考出处"}</h2>`);
+    blocks.push(`<h2>${audience === "en" ? "References" : "参考出处"}</h2>`);
     for (const link of keyLinks) {
       const safe = escapeHtml(link);
       blocks.push(`<p><a href="${safe}">${safe}</a></p>`);
@@ -664,11 +668,25 @@ export function runPublishChecks(project: ArticleProject): PublishCheckReport {
     },
     {
       id: "body-completeness",
-      label: "正文达到长文标准（1500字以上）",
-      passed: longEnough,
+      label: (project.targetAudience ?? "zh-CN") === "en"
+        ? "英文正文完整与段间空行"
+        : "正文达到长文标准（1500字以上）",
+      passed: (project.targetAudience ?? "zh-CN") === "en"
+        ? project.sections.some((section) => section.content.trim().length > 0) &&
+          countEnglishWords(project) >= 30
+        : longEnough,
       severity: "error",
-      detail: longEnough
-        ? `通过 当前正文约 ${charCount} 字`
+      detail: (project.targetAudience ?? "zh-CN") === "en"
+        ? project.sections.some((section) => section.content.trim().length > 0) &&
+          countEnglishWords(project) >= 30
+          ? countEnglishWords(project) >= 3000
+            ? `通过 当前英文正文约 ${countEnglishWords(project)} 词（已达 3000+ 深度标准）`
+            : `通过 当前英文正文约 ${countEnglishWords(project)} 词（建议扩充至 3000 词以上，着重补充方法拆解）`
+          : "正文小节内容为空，或英文正文还不到 30 词"
+        : longEnough
+        ? charCount >= 3000
+          ? `通过 当前正文约 ${charCount} 字（已达 3000+ 深度标准）`
+          : `通过 当前正文约 ${charCount} 字（建议扩充至 3000 字以上，着重补充方法拆解）`
         : `正文未达到长文标准（至少 ${X_ARTICLE_LIMITS.bodyMin} 字），当前正文约 ${charCount} 字`,
     },
     {

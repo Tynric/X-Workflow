@@ -688,7 +688,7 @@ export function isCompleteParsedDraft(draft: GeneratedDraftPayload): boolean {
   if (!title || title === "未命名草稿") return false;
   if (!draft.intro.trim() || !draft.cta.trim()) return false;
   const filled = draft.sections.filter((section) => section.content.trim().length > 0);
-  return filled.length >= 3 && filled.length <= 5;
+  return filled.length >= 3 && filled.length <= 8;
 }
 
 export function alignDraftSources<T extends { firstReplyLinks?: string[] }>(

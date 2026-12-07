@@ -13,8 +13,10 @@ import {
   Link2,
   Loader2,
   Puzzle,
+  Undo2,
   Wand2,
 } from "lucide-react";
+import { parseCoverPills } from "@/lib/coverLayouts";
 import { resolveBodyImages } from "@/lib/evidenceImages";
 import {
   exportToDocxBlob,
@@ -31,6 +33,7 @@ import {
   formatXPostBody,
   runPublishChecks,
 } from "@/lib/publishing";
+import { renderCoverOffscreen } from "@/lib/renderCoverOffscreen";
 import type { GeneratedDraftPayload } from "@/lib/research";
 import { sanitizeVoiceText } from "@/lib/styleRules";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -40,15 +43,14 @@ export function StepExport() {
   const {
     project,
     handoffNotice,
+    undoStack,
+    undoLastChange,
     setActiveTitle,
     updateCover,
     setIntro,
     setCta,
     updateSection,
-    convertProjectScript,
-    setTargetAudience,
-    applyGeneratedDraft,
-    setStep,
+    applyLocalizedVersion,
   } = useWorkflowStore();
   const { author, collabMode, activeProvider, providers } = useSettingsStore();
   const currentProvider = providers[activeProvider];
@@ -113,16 +115,22 @@ export function StepExport() {
     });
   };
 
-  const handleAiLocalize = async (targetLanguage: "zh-CN" | "zh-TW" | "en") => {
+  const isEnglish = project.targetAudience === "en";
+
+  const handleAiLocalize = async (targetLanguage: "zh-CN" | "en") => {
     setLocalizeNotice(null);
     if (!isApiReady) {
       setLocalizeNotice(
-        "AI 地道改写需要配置 API Key（简繁即时转换无需 API，可直接点左侧按钮）"
+        "AI 中英文切换需要配置 API Key，请先在右上角「设置」中填写 API Key"
       );
       return;
     }
     setLocalizing(true);
     try {
+      const currentPills = parseCoverPills(
+        project.cover.pills,
+        project.cover.layout ?? "tier-verdict"
+      ).join(" ");
       const res = await fetch("/api/ai/ideate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -147,28 +155,41 @@ export function StepExport() {
               imageCaption: s.imageCaption,
             })),
             cta: project.cta,
+            cover: {
+              title: project.cover.title,
+              subtitle: project.cover.subtitle,
+              badge: project.cover.badge,
+              pills: currentPills,
+            },
           },
         }),
       });
       const data = (await res.json()) as {
-        localized?: GeneratedDraftPayload;
+        localized?: GeneratedDraftPayload & {
+          coverBadge?: string;
+          coverPills?: string;
+        };
         error?: string;
       };
       if (!res.ok || !data.localized) {
-        setLocalizeNotice(data.error || "跨区转换失败");
+        setLocalizeNotice(data.error || "中英文切换失败");
         return;
       }
-      setTargetAudience(targetLanguage);
-      applyGeneratedDraft(data.localized);
-      setStep(4);
+      applyLocalizedVersion(targetLanguage, data.localized);
+
+      const latestCover = useWorkflowStore.getState().project.cover;
+      const renderedCover = await renderCoverOffscreen(
+        latestCover,
+        author.handle
+      );
+      if (renderedCover) {
+        updateCover({ dataUrl: renderedCover });
+      }
+
       setLocalizeNotice(
-        `已完成 AI 跨区地道转换（${
-          targetLanguage === "en"
-            ? "英文区"
-            : targetLanguage === "zh-TW"
-            ? "港台繁体"
-            : "简体中文"
-        }）`
+        targetLanguage === "en"
+          ? "已切换为英文版：标题、正文、图注与 5:2 封面图（含副标题、角标、底部小标签）已同步更新"
+          : "已切换为中文版：标题、正文、图注与 5:2 封面图（含副标题、角标、底部小标签）已同步更新"
       );
     } finally {
       setLocalizing(false);
@@ -413,17 +434,17 @@ export function StepExport() {
         </div>
       </section>
 
-      {/* Cross-Region Script & Language Conversion */}
+      {/* Clean Two-Button AI Language Switch (CN / EN) with Synced 5:2 Cover Re-render */}
       <section className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Languages className="h-4 w-4 text-indigo-600" />
             <div>
               <h3 className="text-sm font-semibold text-zinc-900">
-                面向不同区用户：简 / 繁 / 英文一键转换
+                中 / 英文一键 AI 切换（全文 + 5:2 封面图及小字同步更新）
               </h3>
               <p className="text-xs text-zinc-500">
-                简繁切换毫秒级离线完成 也可调用 AI 做地道英文区或港台用语改写
+                点击即由 AI 同步改写标题、正文、图注与 5:2 封面主副标题、角标、底部小标签，并自动重绘封面图
               </p>
             </div>
           </div>
@@ -431,41 +452,44 @@ export function StepExport() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                convertProjectScript("zh-CN");
-                setLocalizeNotice("全文与封面文字已即时转为简体中文");
-              }}
-              className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
-            >
-              即时转简体
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                convertProjectScript("zh-TW");
-                setLocalizeNotice("全文与封面文字已即时转为繁体中文");
-              }}
-              className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
-            >
-              即时转繁体
-            </button>
-            <button
-              type="button"
               disabled={localizing}
-              onClick={() => void handleAiLocalize("zh-TW")}
-              className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+              onClick={() => void handleAiLocalize("zh-CN")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+                !isEnglish
+                  ? "bg-zinc-900 text-white hover:bg-zinc-800"
+                  : "border border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+              }`}
             >
-              AI 港台繁体润色
+              {localizing && <Loader2 className="h-3 w-3 animate-spin" />}
+              AI 切换中文版
             </button>
             <button
               type="button"
               disabled={localizing}
               onClick={() => void handleAiLocalize("en")}
-              className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+                isEnglish
+                  ? "bg-zinc-900 text-white hover:bg-zinc-800"
+                  : "border border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+              }`}
             >
               {localizing && <Loader2 className="h-3 w-3 animate-spin" />}
-              AI 地道转英文区
+              AI 切换英文版
             </button>
+            {undoStack.length > 0 && (
+              <button
+                type="button"
+                disabled={localizing}
+                onClick={() => {
+                  undoLastChange();
+                  setLocalizeNotice("已撤回上一版内容");
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-50 disabled:opacity-50"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                撤回上一版
+              </button>
+            )}
           </div>
         </div>
 
@@ -603,11 +627,11 @@ export function StepExport() {
                 >
                   <img
                     src={img.dataUrl}
-                    alt={formatFigureMarker(i + 1)}
+                    alt={formatFigureMarker(i + 1, isEnglish)}
                     className="h-12 w-20 rounded object-cover"
                   />
                   <span className="max-w-[84px] truncate text-[10px] text-zinc-600 group-hover:text-indigo-700">
-                    {formatFigureMarker(i + 1)} ↓
+                    {formatFigureMarker(i + 1, isEnglish)} ↓
                   </span>
                 </a>
               ))}

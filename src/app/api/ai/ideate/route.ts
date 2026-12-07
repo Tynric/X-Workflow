@@ -5,6 +5,8 @@ import { scriptRuleFor } from "@/lib/promptPacks";
 import { SYSTEM_PROMPT_EN, SYSTEM_PROMPT_ZH, sanitizeVoiceText } from "@/lib/styleRules";
 import type { ProviderConfig } from "@/types/workflow";
 
+export const maxDuration = 60;
+
 interface IdeateRequest {
   task:
     | "angles-and-formats"
@@ -47,14 +49,23 @@ interface IdeateRequest {
     intro: string;
     sections: Array<{ heading: string; content: string; imageCaption?: string }>;
     cta: string;
+    cover?: {
+      title: string;
+      subtitle: string;
+      badge: string;
+      pills?: string;
+    };
   };
 }
 
 async function callModel(
   provider: IdeateRequest["provider"],
   systemPrompt: string,
-  userPrompt: string
+  userPrompt: string,
+  options?: { timeoutMs?: number; maxOutputTokens?: number }
 ): Promise<string> {
+  const timeoutMs = options?.timeoutMs ?? 35000;
+  const maxOutputTokens = options?.maxOutputTokens;
   const base = provider.baseUrl.replace(/\/$/, "");
   if (provider.protocol === "gemini") {
     const url = `${base}/models/${encodeURIComponent(
@@ -66,9 +77,12 @@ async function callModel(
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        generationConfig: { temperature: 0.6 },
+        generationConfig: {
+          temperature: 0.6,
+          ...(maxOutputTokens ? { maxOutputTokens } : {}),
+        },
       }),
-      signal: AbortSignal.timeout(35000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) throw new Error(`Gemini API (${res.status})`);
     const data = (await res.json()) as {
@@ -93,8 +107,9 @@ async function callModel(
         { role: "user", content: userPrompt },
       ],
       temperature: 0.6,
+      ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
     }),
-    signal: AbortSignal.timeout(35000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`API (${res.status})`);
   const data = (await res.json()) as {
@@ -318,21 +333,21 @@ export async function POST(request: Request) {
       const actionMap = english
         ? {
             continue:
-              "Continue this section by about 120 to 220 English words. Add a scene and evidence. Do not repeat. Do not build a tidy triad.",
-            "add-opinion": `Fold this judgment into the section and develop it in about 180 to 280 English words: "${
+              "Continue this section by about 220 to 380 English words. Add the method, the steps, and the failure point. Do not repeat. Do not build a tidy triad.",
+            "add-opinion": `Fold this judgment into the section and develop the method in about 250 to 420 English words: "${
               body.userOpinion || ""
             }"`,
             rewrite:
-              "Rewrite this section in about 180 to 280 English words. Keep verified facts. One claim, short paragraphs, no AI cadence.",
+              "Rewrite this section in about 280 to 450 English words. Keep verified facts. One claim, short paragraphs, concrete steps, no AI cadence.",
           }
         : {
             continue:
-              "顺着当前段落继续往深处续写扩充 200 到 350 字，补充具体场景、逻辑拆解或真实影响，不要重复前文，不要整齐分点。",
-            "add-opinion": `把我的这个新观点自然揉进这一段并充分展开（约 250 到 400 字）：「${
+              "顺着当前段落继续往深处续写扩充 400 到 650 字，重点补充具体方法步骤、可落地操作细节、排查避坑点与验收标准，不要重复前文，不要整齐分点。",
+            "add-opinion": `把我的这个新观点自然揉进这一段并充分展开（约 350 到 550 字），补充对应方法论或实操验证细节：「${
               body.userOpinion || ""
             }」`,
             rewrite:
-              "换一个更有冲击力的角度重写这一整段（300 字左右），保留事实但语气更干练犀利，不要整齐排比。",
+              "换一个更有冲击力的角度重写这一整段（500 到 700 字），保留事实并强化方法拆解与实操细节，语气干练犀利，不要整齐排比。",
           };
       const instruction = actionMap[body.action ?? "continue"];
       const prompt = [
@@ -350,7 +365,8 @@ export async function POST(request: Request) {
       const raw = await callModel(
         body.provider,
         english ? `${SYSTEM_PROMPT_EN}\n\n${rules}` : `${SYSTEM_PROMPT_ZH}\n\n${rules}`,
-        prompt
+        prompt,
+        { timeoutMs: 60000, maxOutputTokens: 4096 }
       );
       const text = sanitizeVoiceText(raw);
       return NextResponse.json({ content: text });
@@ -375,22 +391,26 @@ export async function POST(request: Request) {
         cta: body.articlePayload.cta,
       };
       const targetDesc = toEnglish
-        ? "an idiomatic English X Article, 900 to 1600 English words. Add a Simplified Chinese zhGloss for every paragraph. Do not publish the gloss."
+        ? "an idiomatic English X Article longer than 3000 English words, with the method written out. Add a Simplified Chinese zhGloss for every paragraph. Do not publish the gloss. Do not stitch any previous gloss into the English body."
         : body.targetLanguage === "zh-TW"
-        ? "地道繁體中文，1500 到 2500 字。不要生成中文概要，也不要把原英文稿的 zhGloss 拼进正文。"
-        : "地道简体中文，1500 到 2500 字。不要生成中文概要，也不要把原英文稿的 zhGloss 拼进正文。";
+        ? "地道繁體中文，全文大於 3000 字，方法與實操寫透。不要生成中文概要，也不要把原英文稿的 zhGloss 拼進正文。"
+        : "地道简体中文，全文大于 3000 字，方法与实操写透。不要生成中文概要，也不要把原英文稿的 zhGloss 拼进正文。";
 
       const prompt = [
-        `请将以下文章完整改写/转换为：${targetDesc}。`,
+        `请将以下文章正文以及 5:2 封面图里的全部文字（包括主标题、副标题、角标、底部小字标签 pills 以及每张配图图注 imageCaption）全部地道改写/转换为：${targetDesc}。`,
         `口吻：`,
         audienceRules,
-        `收束用可带走的结论或今天能做的一步，不要求评论。来源 0 到 3 条，不要编链接。`,
+        `严禁删减、压缩或概括任何方法论步骤、实操细节和段落。收束用可带走的结论或今天能做的一步，不要求评论。来源 0 到 3 条，不要编链接。`,
+        `封面主标题用完整 activeTitle。coverTitle 只是可选排版提示，不能覆盖 activeTitle。coverPills 用空格分隔（保留原标签数量）。`,
         "",
-        JSON.stringify(stripped),
+        JSON.stringify({
+          ...stripped,
+          cover: body.articlePayload.cover,
+        }),
         "",
         toEnglish
-          ? `严格只返回 JSON：{"activeTitle":"...","titleZhGloss":"...","intro":"...","introZhGloss":"...","sections":[{"heading":"...","headingZhGloss":"...","paragraphs":[{"id":"p-s1-1","text":"...","zhGloss":"..."}],"imageCaption":"..."}],"cta":"...","ctaZhGloss":"..."}`
-          : `严格只返回 JSON：{"activeTitle":"...","intro":"...","sections":[{"heading":"...","paragraphs":[{"id":"p-s1-1","text":"..."}],"imageCaption":"..."}],"cta":"..."}。不要输出 zhGloss，不要把原概要写进 text。`,
+          ? `严格只返回 JSON：{"activeTitle":"...","titleZhGloss":"...","intro":"...","introZhGloss":"...","sections":[{"heading":"...","headingZhGloss":"...","paragraphs":[{"id":"p-s1-1","text":"...","zhGloss":"..."}],"imageCaption":"..."}],"cta":"...","ctaZhGloss":"...","coverTitle":"...","coverSubtitle":"...","coverBadge":"...","coverPills":"..."}`
+          : `严格只返回 JSON：{"activeTitle":"...","intro":"...","sections":[{"heading":"...","paragraphs":[{"id":"p-s1-1","text":"..."}],"imageCaption":"..."}],"cta":"...","coverTitle":"...","coverSubtitle":"...","coverBadge":"...","coverPills":"..."}。不要输出 zhGloss，不要把原概要写进 text。`,
       ].join("\n");
 
       const raw = await callModel(
@@ -398,7 +418,8 @@ export async function POST(request: Request) {
         toEnglish
           ? `${SYSTEM_PROMPT_EN}\n\n${audienceRules}`
           : `${SYSTEM_PROMPT_ZH}\n\n${scriptRule}\n\n${audienceRules}`,
-        prompt
+        prompt,
+        { timeoutMs: 120000, maxOutputTokens: 16384 }
       );
       const parsed = extractJson(raw) as {
         activeTitle?: string;
@@ -415,6 +436,10 @@ export async function POST(request: Request) {
         }>;
         cta?: string;
         ctaZhGloss?: string;
+        coverTitle?: string;
+        coverSubtitle?: string;
+        coverBadge?: string;
+        coverPills?: string;
       } | null;
 
       if (!parsed?.activeTitle) {
@@ -460,6 +485,17 @@ export async function POST(request: Request) {
           }),
           cta: sanitizeVoiceText(parsed.cta || ""),
           ctaZhGloss: toEnglish ? parsed.ctaZhGloss?.trim() || undefined : undefined,
+          coverTitle: parsed.coverTitle ? sanitizeVoiceText(parsed.coverTitle) : undefined,
+          coverSubtitle: parsed.coverSubtitle
+            ? sanitizeVoiceText(parsed.coverSubtitle)
+            : undefined,
+          coverBadge: parsed.coverBadge
+            ? sanitizeVoiceText(parsed.coverBadge)
+            : undefined,
+          coverPills:
+            typeof parsed.coverPills === "string"
+              ? sanitizeVoiceText(parsed.coverPills)
+              : undefined,
         },
       });
     }

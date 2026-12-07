@@ -16,9 +16,14 @@ export function exportToMarkdown(
 ): string {
   const lines: string[] = [];
   const title = project.activeTitle.trim() || "未命名 X 长文";
+  const isEnglish = project.targetAudience === "en";
   lines.push(`# ${title}`);
   if (authorHandle?.trim()) {
-    lines.push(`> 作者：${authorHandle.trim()}`);
+    lines.push(
+      isEnglish
+        ? `> Author: ${authorHandle.trim()}`
+        : `> 作者：${authorHandle.trim()}`
+    );
   }
   lines.push("");
 

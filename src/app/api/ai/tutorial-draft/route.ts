@@ -3,6 +3,8 @@ import { parseDraftFromAIResponse, voiceRulesForAudience } from "@/lib/research"
 import { DEFAULT_VOICE_RULES, SYSTEM_PROMPT_EN } from "@/lib/styleRules";
 import type { ProviderConfig } from "@/types/workflow";
 
+export const maxDuration = 60;
+
 interface TutorialDraftRequest {
   provider: Pick<
     ProviderConfig,
@@ -104,16 +106,17 @@ export async function POST(request: Request) {
       "",
       `写作风格硬性要求：`,
       rules,
+      `- 篇幅硬性要求：全文正文必须大于 3000 字（建议 3500 到 4800 字），着重拆解具体方法、工作流步骤、关键参数配置、常见报错排查与验收标准，绝不偷工减料`,
       `- 开头直接交代结果、省多少钱或实测耗时，不铺垫不说废话`,
-      `- 每一段把具体点哪里、填什么、为什么这么配讲透，结合我的避坑备注提醒容易翻车的地方`,
+      `- 每一段把具体点哪里、填什么、为什么这么配、踩坑怎么排查讲透，结合我的避坑备注提醒容易翻车的地方`,
       `- 结尾冷静总结适用人群与注意事项，不写评论区互动话术`,
       `- 严格只返回 JSON：`,
       `{`,
       `  "titleCandidates": ["高点击标题1", "高点击标题2", "高点击标题3"],`,
       `  "activeTitle": "主推标题",`,
-      `  "intro": "开头直接给结果和账本",`,
+      `  "intro": "开头直接给结果、账本和适用场景（250到350字）",`,
       `  "sections": [`,
-      `    { "heading": "步骤小标题", "content": "具体保姆级实操内容（180到350字）", "imageCaption": "对应截图说明" }`,
+      `    { "heading": "步骤/方法小标题", "content": "具体保姆级实操与方法论拆解（500到800字，段间留空行）", "imageCaption": "对应截图说明" }`,
       `  ],`,
       `  "cta": "冷静收束结论",`,
       `  "coverTitle": "14字以内封面主标题",`,
@@ -152,13 +155,13 @@ export async function POST(request: Request) {
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(60000),
+        signal: AbortSignal.timeout(120000),
         body: JSON.stringify({
           contents: [{ role: "user", parts }],
           ...(english
             ? { systemInstruction: { parts: [{ text: SYSTEM_PROMPT_EN }] } }
             : {}),
-          generationConfig: { temperature: 0.4 },
+          generationConfig: { temperature: 0.4, maxOutputTokens: 16384 },
         }),
       });
       const data = (await res.json()) as {
@@ -200,10 +203,11 @@ export async function POST(request: Request) {
           "Content-Type": "application/json",
           Authorization: `Bearer ${body.provider.apiKey.trim()}`,
         },
-        signal: AbortSignal.timeout(60000),
+        signal: AbortSignal.timeout(120000),
         body: JSON.stringify({
           model: body.provider.model,
           temperature: 0.4,
+          max_tokens: 16384,
           messages: [
             ...(english
               ? [{ role: "system", content: SYSTEM_PROMPT_EN }]

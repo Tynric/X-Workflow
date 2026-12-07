@@ -28,6 +28,7 @@ import {
 import { AI_PROVIDER_IDS, validateProviderConfig } from "@/lib/providers";
 import {
   countArticleChars,
+  countEnglishWords,
   selectKeySourceLinks,
 } from "@/lib/publishing";
 import {
@@ -160,7 +161,9 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
     project.cta,
   ].join("\n");
   const voiceWarnings = checkVoiceViolations(combinedText);
+  const isEnglishAudience = project.targetAudience === "en";
   const totalChars = countArticleChars(project);
+  const totalEnWords = countEnglishWords(project);
 
   const activeScreenshotSection = project.sections.find(
     (s) => s.id === screenshotSectionId
@@ -578,7 +581,11 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-sm font-semibold text-zinc-900">
-              AI 深度长文写稿台（当前约 {totalChars} 字）
+              AI 深度长文写稿台（
+              {isEnglishAudience
+                ? `当前约 ${totalEnWords} 英文词`
+                : `当前约 ${totalChars} 字`}
+              ）
             </div>
             <p className="text-xs text-zinc-500">
               {isApiReady
@@ -998,6 +1005,21 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
                   }
                   onCommit={(zhGloss) => updateSection(section.id, { zhGloss })}
                 />
+
+                {(section.headingZhGloss || section.contentZhGloss) && (
+                  <div className="space-y-0.5 rounded-lg border border-indigo-100 bg-indigo-50/35 px-3 py-2 text-xs text-indigo-900">
+                    {section.headingZhGloss && (
+                      <div className="font-medium">
+                        本节主张（仅作者可见）：{section.headingZhGloss}
+                      </div>
+                    )}
+                    {section.contentZhGloss && (
+                      <p className="whitespace-pre-line text-indigo-800/90">
+                        {section.contentZhGloss}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {/* Per-section AI & Screenshot Actions */}
                 <div className="flex flex-wrap items-center gap-2">

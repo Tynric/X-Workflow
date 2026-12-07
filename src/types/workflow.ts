@@ -152,11 +152,12 @@ export interface ArticleParagraph {
 export interface ArticleSection {
   id: string;
   heading: string;
+  headingZhGloss?: string;
   content: string;
+  contentZhGloss?: string;
   imageCaption?: string;
   /** Author-only Simplified Chinese gloss. Never export or publish. */
   zhGloss?: string;
-  headingZhGloss?: string;
   paragraphs?: ArticleParagraph[];
   imageDataUrl?: string;
   imageSourceUrl?: string;

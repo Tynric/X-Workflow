@@ -85,7 +85,8 @@ describe("research, ranked Chinese summaries, and 4-type angle helpers", () => {
   it("injects long-form + voice rules into draft prompt and scrubs middle dots", () => {
     const project = createSampleProject();
     const prompt = buildDraftPrompt({ project, author: DEFAULT_AUTHOR });
-    expect(prompt).toContain("1500 到 2500 字");
+    expect(prompt).toContain("大于 3000 字");
+    expect(prompt).toContain("着重介绍方法与实操");
     expect(prompt).toContain("0 到 3");
     expect(prompt).toContain("【强制输出语言】");
     expect(prompt).not.toContain("你正在代笔一位");
@@ -111,7 +112,8 @@ describe("research, ranked Chinese summaries, and 4-type angle helpers", () => {
       },
     ];
     const englishPrompt = buildDraftPrompt({ project: english, author: DEFAULT_AUTHOR });
-    expect(englishPrompt).toContain("900 到 1600 个英文单词");
+    expect(englishPrompt).toContain("大于 3000 个英文单词");
+    expect(englishPrompt).toContain("着重介绍方法与实操");
     expect(englishPrompt).toContain("titleZhGloss");
     expect(englishPrompt).toContain("Write only what you have verified");
     expect(englishPrompt).toContain("0 到 3 条");

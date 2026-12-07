@@ -77,7 +77,7 @@ describe("English-region quality path", () => {
     const project = englishArticle();
     const prompt = buildDraftPrompt({ project, author: DEFAULT_AUTHOR });
     expect(prompt).toContain(TOPIC);
-    expect(prompt).toContain("900 到 1600 个英文单词");
+    expect(prompt).toContain("大于 3000 个英文单词");
     expect(prompt).toContain("titleZhGloss");
     expect(prompt).not.toContain("1500 到 2500 字");
   });

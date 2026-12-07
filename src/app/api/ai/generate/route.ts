@@ -10,6 +10,8 @@ import {
 import { SYSTEM_PROMPT_EN, SYSTEM_PROMPT_ZH } from "@/lib/styleRules";
 import type { ProviderConfig } from "@/types/workflow";
 
+export const maxDuration = 60;
+
 interface GenerateRequestBody {
   provider: Pick<ProviderConfig, "id" | "protocol" | "apiKey" | "baseUrl" | "model">;
   prompt: string;
@@ -35,6 +37,7 @@ async function callGemini(
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: {
         temperature: 0.65,
+        maxOutputTokens: 16384,
       },
     }),
     signal: AbortSignal.timeout(AI_GENERATE_TIMEOUT_MS),
@@ -76,6 +79,7 @@ async function callOpenAICompatible(
         { role: "user", content: prompt },
       ],
       temperature: 0.65,
+      max_tokens: 16384,
     }),
     signal: AbortSignal.timeout(AI_GENERATE_TIMEOUT_MS),
   });
