@@ -3,7 +3,7 @@ import { parseDraftFromAIResponse, voiceRulesForAudience } from "@/lib/research"
 import { DEFAULT_VOICE_RULES, SYSTEM_PROMPT_EN } from "@/lib/styleRules";
 import type { ProviderConfig } from "@/types/workflow";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 interface TutorialDraftRequest {
   provider: Pick<
@@ -59,7 +59,7 @@ export async function POST(request: Request) {
 
     const prompt = english
       ? [
-          `Write an English X Article tutorial from these verified steps and screenshots. 900 to 1600 English words. Do not invent steps I did not record.`,
+          `Write an English X Article tutorial from these verified steps and screenshots. The body must be strictly longer than 3000 English words. Do not invent steps I did not record.`,
           `Topic: ${body.topic || "a tool I actually ran"}`,
           body.tutorialNotes ? `Notes from the run:\n${body.tutorialNotes}` : "",
           body.sourceLinks ? `Source links:\n${body.sourceLinks}` : "",

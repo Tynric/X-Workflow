@@ -800,7 +800,8 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
           className="w-full border-b border-zinc-200 bg-transparent pb-3 text-xl font-semibold text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none"
         />
 
-        {(project.titleZhGloss || titleGlossMap[project.activeTitle.trim()]) && (
+        {project.targetAudience === "en" &&
+          (project.titleZhGloss || titleGlossMap[project.activeTitle.trim()]) && (
           <p className="text-xs text-zinc-500">
             中文概要（仅作者可见）：{project.titleZhGloss || titleGlossMap[project.activeTitle.trim()]}
           </p>
@@ -824,7 +825,7 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
                   <div className="truncate">
                     标题 {idx + 1}：{title}
                   </div>
-                  {gloss && (
+                  {project.targetAudience === "en" && gloss && (
                     <div className="mt-0.5 truncate text-[11px] font-normal text-zinc-500">
                       {gloss}
                     </div>
@@ -1104,8 +1105,11 @@ export function StepDraft({ onOpenSettings }: StepDraftProps) {
                       const marker = formatEvidencePlaceholder(
                         nextIdx,
                         section.heading
-                          ? `${section.heading} 证据图`
-                          : undefined
+                          ? project.targetAudience === "en"
+                            ? `${section.heading}: what this shows`
+                            : `${section.heading} 证据图`
+                          : undefined,
+                        project.targetAudience
                       );
                       const base = section.content.trimEnd();
                       updateSection(section.id, {

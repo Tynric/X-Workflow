@@ -13,10 +13,13 @@ const MD_IMAGE_REGEX = /!\[([^\]]*)\]\(([^)]+)\)/g;
 
 export function formatEvidencePlaceholder(
   index: number,
-  caption?: string
+  caption?: string,
+  audience?: ArticleProject["targetAudience"]
 ): string {
   const num = String(Math.max(1, index)).padStart(2, "0");
-  const alt = caption?.trim() || `证据图${index}：请填写说明`;
+  const alt =
+    caption?.trim() ||
+    (audience === "en" ? `Figure ${index}: what this shows` : `证据图${index}：请填写说明`);
   return `![${alt}](images/${num}.png)`;
 }
 
@@ -127,7 +130,10 @@ export function resolveBodyImages(project: ArticleProject): ResolvedBodyImage[] 
       order: counter,
       refPath: `images/${fileName}`,
       fileName,
-      alt: sec.imageCaption?.trim() || sec.heading.trim() || `证据图${counter}`,
+        alt:
+          sec.imageCaption?.trim() ||
+          sec.heading.trim() ||
+          (project.targetAudience === "en" ? `Figure ${counter}: what this shows` : `证据图${counter}`),
       dataUrl: sec.imageDataUrl,
       sectionId: sec.id,
     });

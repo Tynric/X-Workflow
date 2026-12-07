@@ -22,10 +22,10 @@ import type { ArticleProject } from "@/types/workflow";
 function asLongDraft(project: ArticleProject): ArticleProject {
   const sentence = "这件事改变的是具体做法，不是又一个新名词。";
   project.articleStatus = "draft";
-  project.intro = sentence.repeat(10);
+  project.intro = sentence.repeat(12);
   project.sections = project.sections.map((section) => ({
     ...section,
-    content: sentence.repeat(30),
+    content: sentence.repeat(60),
   }));
   project.cta = "格局已经改写。";
   project.cover = {
@@ -183,8 +183,21 @@ describe("social_publishing pre-flight checks", () => {
     const html = formatXArticleHtml(project);
     expect(html).not.toContain("![");
     expect(html).not.toContain("](images/");
-    expect(html).toContain("（图一）");
+    expect(html).not.toContain("（图一）");
     expect(formatXArticleBodyOnly(project)).not.toContain("![");
+    expect(formatXArticleBodyOnly(project)).not.toContain("（图一）");
+
+    project.sections[0].imageDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+    project.sections[1].content = "下一段没有图。\n\n![占位](images/02.png)";
+    project.sections[1].imageDataUrl = undefined;
+    project.sections[2].imageDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const numbered = formatXArticleBodyOnly(project);
+    expect(numbered).toContain("（图一）");
+    expect(numbered).toContain("（图二）");
+    expect(numbered).not.toContain("（图三）");
+    expect(numbered).not.toContain("![");
+    const payload = buildXExtensionPayload(project, "<p>正文</p>", numbered);
+    expect(payload.bodyImages.map((image) => image.marker)).toEqual(["（图一）", "（图二）"]);
   });
 
   it("rejects short drafts and template placeholders", () => {
@@ -242,7 +255,7 @@ describe("social_publishing pre-flight checks", () => {
     project.sections = project.sections.map((section) => ({
       ...section,
       heading: "What stopped",
-      content: "Reuters reported a pause in some shipments. ".repeat(80),
+      content: "Reuters reported a pause in some shipments. ".repeat(160),
     }));
     project.cta = "Delivered compute is the scarce thing.";
     project.cover = {
@@ -251,7 +264,8 @@ describe("social_publishing pre-flight checks", () => {
       subtitle: "Compute got harder to buy",
       dataUrl: "data:image/png;base64,iVBORw0KGgo=",
     };
-    expect(countArticleWords(project)).toBeGreaterThanOrEqual(900);
+    expect(countArticleWords(project)).toBeGreaterThan(3000);
+    expect(formatFigureFileStem(1, "en")).toBe("01-figure-1");
     expect(runPublishChecks(project).items.find((item) => item.id === "en-citations")?.passed).toBe(
       true
     );

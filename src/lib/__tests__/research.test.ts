@@ -328,6 +328,25 @@ https://example.com/grok`;
     expect(parsed.draft.cta).toBe("收束");
   });
 
+  it("parses paste-back JSON that uses typographic quotes", () => {
+    const raw = `{
+      “activeTitle”: “The toolchain changed”,
+      “titleCandidates”: [“The toolchain changed”],
+      “intro”: “He said “no” to the old editor.”,
+      “sections”: [
+        {“heading”: “One”, “content”: “First section stays.”},
+        {“heading”: “Two”, “content”: “Second section stays.”},
+        {“heading”: “Three”, “content”: “Third section stays.”}
+      ],
+      “cta”: “Ship the patch.”
+    }`;
+    const parsed = parseDraftFromAIResponse(raw);
+    if (!parsed.ok) throw new Error(parsed.reason);
+    expect(parsed.draft.activeTitle).toBe("The toolchain changed");
+    expect(parsed.draft.intro).toBe('He said "no" to the old editor.');
+    expect(parsed.draft.sections).toHaveLength(3);
+  });
+
   it("returns failure and keeps the original text when sections are missing", () => {
     const raw = "标题：只有标题\n引言：没有段落。";
     const parsed = parseDraftFromAIResponse(raw);

@@ -324,6 +324,7 @@ export function StepExport() {
             dataUrl: img.dataUrl,
           })),
           openInFinder: true,
+          targetAudience: project.targetAudience,
         }),
       });
       const data = (await res.json()) as {
@@ -622,7 +623,7 @@ export function StepExport() {
                 <a
                   key={img.index}
                   href={img.dataUrl}
-                  download={`${formatFigureFileStem(i + 1)}.png`}
+                  download={`${formatFigureFileStem(i + 1, project.targetAudience)}.png`}
                   className="group flex flex-col items-center gap-1 rounded-lg border border-zinc-200 p-1.5 transition hover:border-indigo-400"
                 >
                   <img

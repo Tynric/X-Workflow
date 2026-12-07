@@ -25,12 +25,13 @@ const CN_NUMS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", 
 /** X Articles composer bounds. Title matches the public 100-character field. Body minimum is the long-form target, not a 40-character bar. */
 export const X_ARTICLE_LIMITS = {
   titleMax: 100,
-  bodyMin: 1500,
+  bodyMin: 3001,
   bodyMax: 100_000,
   imageMax: 10,
 } as const;
 
-export const ENGLISH_LONGFORM_MIN_WORDS = 900;
+/** Strictly greater than 3000 English words. */
+export const ENGLISH_LONGFORM_MIN_WORDS = 3001;
 
 export const PLACEHOLDER_DRAFT_MARK = "【提纲占位，尚未成稿】";
 
@@ -57,11 +58,15 @@ export function isPlaceholderDraft(project: ArticleProject): boolean {
 export function replaceMarkdownImagesWithMarkers(
   text: string,
   startAt = 1,
-  audience?: ArticleProject["targetAudience"]
+  audience?: ArticleProject["targetAudience"],
+  imageSlots = 0
 ): { text: string; nextIndex: number; replaced: number } {
   let index = startAt;
   let replaced = 0;
+  let slotsLeft = imageSlots;
   const next = text.replace(MD_IMAGE, () => {
+    if (slotsLeft <= 0) return "";
+    slotsLeft -= 1;
     replaced += 1;
     const marker = formatFigureMarker(index, audience);
     index += 1;
@@ -102,7 +107,7 @@ export function buildXExtensionPayload(
     if (!section.imageDataUrl) return;
     const index = bodyImages.length + 1;
     bodyImages.push({
-      filename: `${formatFigureFileStem(index)}.png`,
+      filename: `${formatFigureFileStem(index, project.targetAudience)}.png`,
       dataUrl: section.imageDataUrl,
       marker: formatFigureMarker(index, project.targetAudience),
     });
@@ -142,8 +147,12 @@ export function formatFigureMarker(
   return `（图${label}）`;
 }
 
-export function formatFigureFileStem(figNumber: number): string {
+export function formatFigureFileStem(
+  figNumber: number,
+  audience?: ArticleProject["targetAudience"] | boolean
+): string {
   const num = String(figNumber).padStart(2, "0");
+  if (audience === "en" || audience === true) return `${num}-figure-${figNumber}`;
   const label =
     figNumber >= 1 && figNumber <= 10 ? CN_NUMS[figNumber] : String(figNumber);
   return `${num}-图${label}`;
@@ -345,11 +354,16 @@ export function formatXPostBody(project: ArticleProject): string {
     parts.push(project.activeTitle.trim());
   }
   if (project.intro.trim()) {
-    parts.push(project.intro.trim());
+    parts.push(replaceMarkdownImagesWithMarkers(project.intro.trim(), 1, audience, 0).text);
   }
   let figCounter = 0;
   for (const sec of project.sections) {
-    const replaced = replaceMarkdownImagesWithMarkers(sec.content.trim(), figCounter + 1, audience);
+    const replaced = replaceMarkdownImagesWithMarkers(
+      sec.content.trim(),
+      figCounter + 1,
+      audience,
+      sec.imageDataUrl ? 1 : 0
+    );
     figCounter = replaced.nextIndex - 1;
     const lines = [sec.heading.trim(), replaced.text].filter(Boolean);
     if (sec.imageDataUrl && replaced.replaced === 0) {
@@ -364,7 +378,7 @@ export function formatXPostBody(project: ArticleProject): string {
     if (block) parts.push(block);
   }
   if (project.cta.trim()) {
-    parts.push(project.cta.trim());
+    parts.push(replaceMarkdownImagesWithMarkers(project.cta.trim(), 1, audience, 0).text);
   }
   const keyLinks = (project.firstReplyLinks ?? []).filter(Boolean).slice(0, 3);
   if (keyLinks.length > 0) {
@@ -377,7 +391,7 @@ export function formatXArticleBodyOnly(project: ArticleProject): string {
   const audience = project.targetAudience;
   const parts: string[] = [];
   if (project.intro.trim()) {
-    parts.push(project.intro.trim());
+    parts.push(replaceMarkdownImagesWithMarkers(project.intro.trim(), 1, audience, 0).text);
   }
   let figCounter = 0;
   for (const sec of project.sections) {
@@ -385,7 +399,12 @@ export function formatXArticleBodyOnly(project: ArticleProject): string {
       parts.push(sec.heading.trim());
     }
     if (sec.content.trim()) {
-      const replaced = replaceMarkdownImagesWithMarkers(sec.content.trim(), figCounter + 1, audience);
+      const replaced = replaceMarkdownImagesWithMarkers(
+      sec.content.trim(),
+      figCounter + 1,
+      audience,
+      sec.imageDataUrl ? 1 : 0
+    );
       figCounter = replaced.nextIndex - 1;
       parts.push(replaced.text);
       if (sec.imageDataUrl && replaced.replaced === 0) {
@@ -406,7 +425,7 @@ export function formatXArticleBodyOnly(project: ArticleProject): string {
     }
   }
   if (project.cta.trim()) {
-    parts.push(project.cta.trim());
+    parts.push(replaceMarkdownImagesWithMarkers(project.cta.trim(), 1, audience, 0).text);
   }
   const keyLinks = (project.firstReplyLinks ?? []).filter(Boolean).slice(0, 3);
   if (keyLinks.length > 0) {
@@ -429,7 +448,7 @@ export function formatXArticleHtml(project: ArticleProject): string {
 
   let figCounter = 0;
   const pushParagraphs = (raw: string) => {
-    const replaced = replaceMarkdownImagesWithMarkers(raw, figCounter + 1, audience);
+    const replaced = replaceMarkdownImagesWithMarkers(raw, figCounter + 1, audience, 0);
     figCounter = replaced.nextIndex - 1;
     for (const para of replaced.text.split(/\n+/)) {
       const clean = para.trim();
@@ -448,7 +467,22 @@ export function formatXArticleHtml(project: ArticleProject): string {
     if (sec.heading.trim()) {
       blocks.push(`<h2>${escapeHtml(sec.heading.trim())}</h2>`);
     }
-    const replacedCount = sec.content.trim() ? pushParagraphs(sec.content) : 0;
+    const replacedCount = sec.content.trim()
+      ? (() => {
+          const replaced = replaceMarkdownImagesWithMarkers(
+            sec.content,
+            figCounter + 1,
+            audience,
+            sec.imageDataUrl ? 1 : 0
+          );
+          figCounter = replaced.nextIndex - 1;
+          for (const para of replaced.text.split(/\n+/)) {
+            const clean = para.trim();
+            if (clean) blocks.push(`<p>${escapeHtml(clean)}</p>`);
+          }
+          return replaced.replaced;
+        })()
+      : 0;
     if (sec.imageDataUrl && replacedCount === 0) {
       figCounter += 1;
       const marker = formatFigureMarker(figCounter, audience);
@@ -562,7 +596,12 @@ export function runPublishChecks(project: ArticleProject): PublishCheckReport {
     : [];
   const mixedEnglishFields =
     (project.targetAudience ?? "zh-CN") === "en" ? englishFieldLanguageIssues(project) : [];
-  const longEnough = charCount >= X_ARTICLE_LIMITS.bodyMin;
+  const englishDraft = (project.targetAudience ?? "zh-CN") === "en";
+  const englishWords = countEnglishWords(project);
+  const hasSectionBody = project.sections.some((section) => section.content.trim().length > 0);
+  const longEnough = englishDraft
+    ? hasSectionBody && englishWords >= ENGLISH_LONGFORM_MIN_WORDS
+    : hasSectionBody && charCount >= X_ARTICLE_LIMITS.bodyMin;
   const withinBodyLimit = charCount <= X_ARTICLE_LIMITS.bodyMax;
   const titleLength = (project.activeTitle || "").trim().length;
   const titleWithinLimit = titleLength > 0 && titleLength <= X_ARTICLE_LIMITS.titleMax;
@@ -668,26 +707,16 @@ export function runPublishChecks(project: ArticleProject): PublishCheckReport {
     },
     {
       id: "body-completeness",
-      label: (project.targetAudience ?? "zh-CN") === "en"
-        ? "英文正文完整与段间空行"
-        : "正文达到长文标准（1500字以上）",
-      passed: (project.targetAudience ?? "zh-CN") === "en"
-        ? project.sections.some((section) => section.content.trim().length > 0) &&
-          countEnglishWords(project) >= 30
-        : longEnough,
+      label: englishDraft ? "英文正文大于 3000 词" : "正文大于 3000 字",
+      passed: longEnough,
       severity: "error",
-      detail: (project.targetAudience ?? "zh-CN") === "en"
-        ? project.sections.some((section) => section.content.trim().length > 0) &&
-          countEnglishWords(project) >= 30
-          ? countEnglishWords(project) >= 3000
-            ? `通过 当前英文正文约 ${countEnglishWords(project)} 词（已达 3000+ 深度标准）`
-            : `通过 当前英文正文约 ${countEnglishWords(project)} 词（建议扩充至 3000 词以上，着重补充方法拆解）`
-          : "正文小节内容为空，或英文正文还不到 30 词"
+      detail: englishDraft
+        ? longEnough
+          ? `通过 当前英文正文约 ${englishWords} 词`
+          : `英文正文约 ${englishWords} 词，必须大于 3000 词`
         : longEnough
-        ? charCount >= 3000
-          ? `通过 当前正文约 ${charCount} 字（已达 3000+ 深度标准）`
-          : `通过 当前正文约 ${charCount} 字（建议扩充至 3000 字以上，着重补充方法拆解）`
-        : `正文未达到长文标准（至少 ${X_ARTICLE_LIMITS.bodyMin} 字），当前正文约 ${charCount} 字`,
+          ? `通过 当前正文约 ${charCount} 字`
+          : `正文未达到长文标准（必须大于 3000 字），当前正文约 ${charCount} 字`,
     },
     {
       id: "not-placeholder",
@@ -798,7 +827,7 @@ export function runPublishChecks(project: ArticleProject): PublishCheckReport {
             : `这些段落不足 40 个词，不能当正文：${hollowSections.join("、")}`,
       }
     );
-    const words = countArticleWords(project);
+    const words = englishWords;
     const citations = collectCitationLinks(project);
     items.push(
       {

@@ -19,6 +19,7 @@ interface ExportAssetsBody {
   sectionImages: Array<{ index: number; heading: string; dataUrl: string }>;
   imagesDirFiles?: Array<{ fileName: string; dataUrl: string }>;
   openInFinder?: boolean;
+  targetAudience?: "zh-CN" | "zh-TW" | "en";
 }
 
 function decodeBase64Image(
@@ -115,7 +116,7 @@ export async function POST(request: Request) {
       const decoded = decodeBase64Image(img.dataUrl);
       if (!decoded) continue;
       figCounter += 1;
-      const filename = `${formatFigureFileStem(figCounter)}.${decoded.ext}`;
+      const filename = `${formatFigureFileStem(figCounter, body.targetAudience)}.${decoded.ext}`;
       await writeFile(path.join(exportDir, filename), decoded.buffer);
       savedFiles.push(filename);
     }

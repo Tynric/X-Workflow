@@ -56,7 +56,7 @@ export function exportToMarkdown(
           const matched = resolvedImages[consumedImageCount];
           consumedImageCount += 1;
           const targetPath = matched ? matched.refPath : origPath;
-          return `![${alt || matched?.alt || "证据图"}](${targetPath})`;
+          return `![${alt || matched?.alt || (isEnglish ? "what this shows" : "证据图")}](${targetPath})`;
         }
       );
       lines.push(normalizedContent);
@@ -73,7 +73,7 @@ export function exportToMarkdown(
       const alt =
         section.imageCaption?.trim() ||
         section.heading.trim() ||
-        `证据图${consumedImageCount}`;
+        (isEnglish ? `Figure ${consumedImageCount}: what this shows` : `证据图${consumedImageCount}`);
       lines.push(`![${alt}](${targetPath})`);
       lines.push("");
     }
@@ -115,6 +115,7 @@ export function exportToStandaloneHtml(
   authorHandle?: string
 ): string {
   const title = project.activeTitle.trim() || "未命名 X 长文";
+  const isEnglish = project.targetAudience === "en";
   const resolvedImages = resolveBodyImages(project);
   let consumedImageCount = 0;
 
@@ -155,7 +156,7 @@ export function exportToStandaloneHtml(
         if (imgMatch) {
           const matched = resolvedImages[consumedImageCount];
           consumedImageCount += 1;
-          const alt = imgMatch[1].trim() || matched?.alt || "证据图";
+          const alt = imgMatch[1].trim() || matched?.alt || (isEnglish ? "what this shows" : "证据图");
           if (matched?.dataUrl) {
             bodyParts.push(
               `<figure><img src="${matched.dataUrl}" alt="${escapeHtmlAttr(
@@ -178,7 +179,7 @@ export function exportToStandaloneHtml(
       const alt =
         section.imageCaption?.trim() ||
         section.heading.trim() ||
-        `证据图${consumedImageCount}`;
+        (isEnglish ? `Figure ${consumedImageCount}: what this shows` : `证据图${consumedImageCount}`);
       bodyParts.push(
         `<figure><img src="${
           matched?.dataUrl || section.imageDataUrl

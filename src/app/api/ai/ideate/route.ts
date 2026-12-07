@@ -5,7 +5,7 @@ import { scriptRuleFor } from "@/lib/promptPacks";
 import { SYSTEM_PROMPT_EN, SYSTEM_PROMPT_ZH, sanitizeVoiceText } from "@/lib/styleRules";
 import type { ProviderConfig } from "@/types/workflow";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 interface IdeateRequest {
   task:
@@ -366,7 +366,7 @@ export async function POST(request: Request) {
         body.provider,
         english ? `${SYSTEM_PROMPT_EN}\n\n${rules}` : `${SYSTEM_PROMPT_ZH}\n\n${rules}`,
         prompt,
-        { timeoutMs: 60000, maxOutputTokens: 4096 }
+        { timeoutMs: 120000, maxOutputTokens: 8192 }
       );
       const text = sanitizeVoiceText(raw);
       return NextResponse.json({ content: text });

@@ -10,7 +10,7 @@ import {
 import { SYSTEM_PROMPT_EN, SYSTEM_PROMPT_ZH } from "@/lib/styleRules";
 import type { ProviderConfig } from "@/types/workflow";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 interface GenerateRequestBody {
   provider: Pick<ProviderConfig, "id" | "protocol" | "apiKey" | "baseUrl" | "model">;

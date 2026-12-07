@@ -156,8 +156,10 @@ describe("Bilingual prompt packs, private zhGloss, and bug fixes", () => {
 
     const okReport = runPublishChecks(project);
     const bodyItem = okReport.items.find((i) => i.id === "body-completeness");
-    expect(bodyItem?.passed).toBe(true);
-    expect(bodyItem?.detail).toContain("英文正文约");
+    expect(countEnglishWords(project)).toBeLessThan(3000);
+    expect(bodyItem?.passed).toBe(false);
+    expect(bodyItem?.detail).toContain("3000");
+    expect(okReport.ready).toBe(false);
 
     const md = exportToMarkdown(project, "@Tynric_carter");
     expect(md).toContain("> Author: @Tynric_carter");

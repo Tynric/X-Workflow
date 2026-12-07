@@ -757,11 +757,61 @@ export function httpStatusForDraftParse(result: DraftParseResult): 200 | 502 {
 }
 
 function stripJsonNoise(text: string): string {
-  return text
-    .replace(/^\uFEFF/, "")
-    .replace(/[“”]/g, '"')
-    .replace(/[‘’]/g, "'")
-    .replace(/,\s*([}\]])/g, "$1");
+  return normalizeTypographicJson(text.replace(/^\uFEFF/, "")).replace(/,\s*([}\]])/g, "$1");
+}
+
+/** Turn curly quotes into JSON quotes. Quotes inside a value are escaped. */
+function normalizeTypographicJson(text: string): string {
+  let out = "";
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) {
+        out += ch;
+        esc = false;
+        continue;
+      }
+      if (ch === "\\") {
+        out += ch;
+        esc = true;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = false;
+        out += ch;
+        continue;
+      }
+      if (ch === "“" || ch === "”" || ch === "‘" || ch === "’") {
+        let j = i + 1;
+        while (j < text.length && /\s/.test(text[j])) j += 1;
+        const next = text[j] ?? "";
+        const closes = (ch === "”" || ch === "’") && /[,}\]:]/.test(next);
+        if (closes) {
+          inStr = false;
+          out += '"';
+        } else {
+          out += '\\"';
+        }
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "“" || ch === "”" || ch === "‘" || ch === "’") {
+      inStr = true;
+      out += '"';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 function extractBalanced(source: string, open: "{" | "["): string | null {
@@ -938,10 +988,10 @@ function normalizeDraftRecord(
 
 function parseDraftJson(raw: string): GeneratedDraftPayload | null {
   for (const chunk of jsonChunks(raw)) {
-    const objectText = extractBalanced(chunk, "{");
+    const objectText = extractBalanced(stripJsonNoise(chunk), "{");
     if (!objectText) continue;
     try {
-      const parsed = JSON.parse(stripJsonNoise(objectText)) as unknown;
+      const parsed = JSON.parse(objectText) as unknown;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
       const draft = normalizeDraftRecord(parsed as Record<string, unknown>);
       if (draft && (draft.activeTitle !== "未命名草稿" || draft.sections.some((s) => s.heading || s.content))) {
@@ -1245,10 +1295,10 @@ export function parseIntelFromAIResponse(raw: string): IntelItem[] {
   if (!trimmed) return [];
 
   for (const chunk of jsonChunks(trimmed)) {
-    const arrayText = extractBalanced(chunk, "[");
+    const arrayText = extractBalanced(stripJsonNoise(chunk), "[");
     if (!arrayText) continue;
     try {
-      const parsed = JSON.parse(stripJsonNoise(arrayText)) as unknown;
+      const parsed = JSON.parse(arrayText) as unknown;
       if (!Array.isArray(parsed)) continue;
       const items = parsed
         .map((row, idx) => intelFromRecord(row, idx))
