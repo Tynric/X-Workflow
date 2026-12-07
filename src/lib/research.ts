@@ -1012,7 +1012,10 @@ type DraftField =
   | "coverTitle"
   | "coverSubtitle"
   | "links"
-  | "section";
+  | "section"
+  | "paraGloss"
+  | "titleGloss"
+  | "headingGloss";
 
 const DRAFT_LABELS: Record<string, DraftField | "title"> = {
   标题: "title",
@@ -1039,6 +1042,17 @@ const DRAFT_LABELS: Record<string, DraftField | "title"> = {
   Ending: "cta",
   Sources: "links",
   References: "links",
+  zhGloss: "paraGloss",
+  Gloss: "paraGloss",
+  概要: "paraGloss",
+  中文概要: "paraGloss",
+  段落概要: "paraGloss",
+  titleZhGloss: "titleGloss",
+  "Title gloss": "titleGloss",
+  标题概要: "titleGloss",
+  headingZhGloss: "headingGloss",
+  "Heading gloss": "headingGloss",
+  章节概要: "headingGloss",
 };
 
 const DRAFT_LABEL_KEYS = Object.keys(DRAFT_LABELS).sort(
@@ -1113,6 +1127,44 @@ function splitLabelLine(line: string): string[] {
   return parts.length > 0 ? parts : [line];
 }
 
+function paragraphsFromLabeledLines(
+  lines: string[],
+  idPrefix: string
+): { text: string; gloss?: string; paragraphs: DraftParagraph[] } {
+  const paragraphs: DraftParagraph[] = [];
+  let buf: string[] = [];
+  let pendingGloss: string | undefined;
+  const flush = (gloss?: string) => {
+    const text = buf.join("\n").trim();
+    buf = [];
+    if (!text) return;
+    paragraphs.push({
+      id: `${idPrefix}-${paragraphs.length + 1}`,
+      text,
+      zhGloss: gloss || pendingGloss,
+    });
+    pendingGloss = undefined;
+  };
+  for (const line of lines) {
+    if (line.startsWith("\0GLOSS:")) {
+      const gloss = line.slice("\0GLOSS:".length).trim();
+      if (buf.some((item) => item.trim())) flush(gloss);
+      else if (paragraphs.length > 0) {
+        const last = paragraphs[paragraphs.length - 1];
+        last.zhGloss = last.zhGloss ? `${last.zhGloss}\n${gloss}` : gloss;
+      } else pendingGloss = gloss;
+      continue;
+    }
+    buf.push(line);
+  }
+  flush();
+  return {
+    text: paragraphs.map((paragraph) => paragraph.text).join("\n\n"),
+    gloss: paragraphs.map((paragraph) => paragraph.zhGloss).filter(Boolean).join("\n") || undefined,
+    paragraphs,
+  };
+}
+
 function parseLabeledDraft(raw: string): GeneratedDraftPayload | null {
   const lines = preprocessDraftText(raw).split("\n");
   let title = "";
@@ -1122,8 +1174,9 @@ function parseLabeledDraft(raw: string): GeneratedDraftPayload | null {
   const coverTitle: string[] = [];
   const coverSubtitle: string[] = [];
   const links: string[] = [];
-  const sections: Array<{ heading: string; content: string }> = [];
-  let section: { heading: string; lines: string[] } | null = null;
+  const sections: Array<{ heading: string; headingZhGloss?: string; lines: string[] }> = [];
+  let titleZhGloss = "";
+  let section: { heading: string; headingZhGloss?: string; lines: string[] } | null = null;
   let field: DraftField = "pre";
   let sawStructure = false;
 
@@ -1131,7 +1184,8 @@ function parseLabeledDraft(raw: string): GeneratedDraftPayload | null {
     if (!section) return;
     sections.push({
       heading: section.heading.trim(),
-      content: section.lines.join("\n"),
+      headingZhGloss: section.headingZhGloss,
+      lines: section.lines,
     });
     section = null;
   };
@@ -1173,6 +1227,21 @@ function parseLabeledDraft(raw: string): GeneratedDraftPayload | null {
       if (mapped === "title") {
         if (rest) title = rest;
         field = "pre";
+        continue;
+      }
+      if (mapped === "titleGloss") {
+        if (rest) titleZhGloss = rest;
+        continue;
+      }
+      if (mapped === "headingGloss") {
+        if (section && rest) section.headingZhGloss = rest;
+        continue;
+      }
+      if (mapped === "paraGloss") {
+        const marker = `\0GLOSS:${rest}`;
+        if (field === "intro") intro.push(marker);
+        else if (field === "cta") cta.push(marker);
+        else if (field === "section" && section) section.lines.push(marker);
         continue;
       }
       if (mapped === "section") {
@@ -1256,15 +1325,33 @@ function parseLabeledDraft(raw: string): GeneratedDraftPayload | null {
   if (!activeTitle && uniqueCandidates.length === 0 && sections.length === 0 && intro.join("").trim() === "") {
     return null;
   }
-  const usableSections = sections.filter((section) => section.content.trim().length > 0);
+  const introBlock = paragraphsFromLabeledLines(intro, "p-intro");
+  const ctaBlock = paragraphsFromLabeledLines(cta, "p-cta");
+  const usableSections = sections
+    .map((item, index) => {
+      const block = paragraphsFromLabeledLines(item.lines, `p-s${index + 1}`);
+      return {
+        heading: item.heading,
+        headingZhGloss: item.headingZhGloss,
+        content: block.text,
+        zhGloss: block.gloss,
+        paragraphs: block.paragraphs,
+      };
+    })
+    .filter((section) => section.content.trim().length > 0);
   if (usableSections.length === 0) return null;
   const finalTitle = activeTitle || uniqueCandidates[0] || "未命名草稿";
   return {
     titleCandidates: uniqueCandidates.length > 0 ? uniqueCandidates : [finalTitle],
     activeTitle: finalTitle,
-    intro: intro.join("\n").trim(),
+    titleZhGloss: titleZhGloss.trim() || undefined,
+    intro: introBlock.text,
+    introZhGloss: introBlock.gloss,
+    introParagraphs: introBlock.paragraphs,
     sections: usableSections,
-    cta: cta.join("\n").trim(),
+    cta: ctaBlock.text,
+    ctaZhGloss: ctaBlock.gloss,
+    ctaParagraphs: ctaBlock.paragraphs,
     firstReplyLinks: Array.from(new Set(links)),
     coverTitle: coverTitle.length ? coverTitle.join(" ").trim() : undefined,
     coverSubtitle: coverSubtitle.length ? coverSubtitle.join(" ").trim() : undefined,

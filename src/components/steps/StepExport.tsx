@@ -186,10 +186,19 @@ export function StepExport() {
         updateCover({ dataUrl: renderedCover });
       }
 
-      setLocalizeNotice(
+      const lengthMiss = runPublishChecks(useWorkflowStore.getState().project).items.find(
+        (item) =>
+          !item.passed &&
+          (item.id === "body-completeness" || item.id === "en-longform-words")
+      );
+      const switched =
         targetLanguage === "en"
           ? "已切换为英文版：标题、正文、图注与 5:2 封面图（含副标题、角标、底部小标签）已同步更新"
-          : "已切换为中文版：标题、正文、图注与 5:2 封面图（含副标题、角标、底部小标签）已同步更新"
+          : "已切换为中文版：标题、正文、图注与 5:2 封面图（含副标题、角标、底部小标签）已同步更新";
+      setLocalizeNotice(
+        lengthMiss
+          ? `${switched} 没过目标语区的篇幅门槛：${lengthMiss.detail}`
+          : switched
       );
     } finally {
       setLocalizing(false);
@@ -402,6 +411,23 @@ export function StepExport() {
             </button>
           )}
         </div>
+
+        {report.items
+          .filter(
+            (item) =>
+              !item.passed &&
+              (item.id === "body-completeness" ||
+                item.id === "en-longform-words" ||
+                item.id === "hollow-sections")
+          )
+          .map((item) => (
+            <p
+              key={`miss-${item.id}`}
+              className="rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900"
+            >
+              没过篇幅门槛：{item.label}。{item.detail}
+            </p>
+          ))}
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {report.items.map((item) => (

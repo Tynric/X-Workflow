@@ -8,7 +8,26 @@ import {
   TextRun,
 } from "docx";
 import { resolveBodyImages } from "@/lib/evidenceImages";
+import { figureImageFileName } from "@/lib/publishing";
 import type { ArticleProject } from "@/types/workflow";
+
+const MD_IMAGE = /!\[([^\]]*)\]\(([^)]+)\)/g;
+
+function rewriteMarkdownImages(
+  content: string,
+  hasImage: boolean,
+  audience: ArticleProject["targetAudience"],
+  figureNumber: number
+): { text: string; usedImage: boolean } {
+  let usedImage = false;
+  const text = content.replace(MD_IMAGE, (_match, alt: string) => {
+    if (!hasImage || usedImage) return "";
+    usedImage = true;
+    const label = alt.trim() || (audience === "en" ? "what this shows" : "证据图");
+    return `![${label}](images/${figureImageFileName(figureNumber, audience)})`;
+  });
+  return { text: text.replace(/\n{3,}/g, "\n\n").trim(), usedImage };
+}
 
 export function exportToMarkdown(
   project: ArticleProject,
@@ -39,44 +58,34 @@ export function exportToMarkdown(
   }
 
   const resolvedImages = resolveBodyImages(project);
-  let consumedImageCount = 0;
+  let figureNumber = 0;
 
   for (const section of project.sections) {
     if (section.heading.trim()) {
       lines.push(`## ${section.heading.trim()}`);
       lines.push("");
     }
+    const hasImage = Boolean(
+      section.imageDataUrl || resolvedImages.some((image) => image.sectionId === section.id)
+    );
+    const nextFigure = figureNumber + 1;
     const content = section.content.trim();
-    const hasInlinePlaceholder = /!\[[^\]]*\]\([^)]+\)/.test(content);
-    if (content) {
-      // Rewrite inline placeholders in order so paths match exported images/ filenames
-      const normalizedContent = content.replace(
-        /!\[([^\]]*)\]\(([^)]+)\)/g,
-        (_m, alt: string, origPath: string) => {
-          const matched = resolvedImages[consumedImageCount];
-          consumedImageCount += 1;
-          const targetPath = matched ? matched.refPath : origPath;
-          return `![${alt || matched?.alt || (isEnglish ? "what this shows" : "证据图")}](${targetPath})`;
-        }
-      );
-      lines.push(normalizedContent);
+    const rewritten = content
+      ? rewriteMarkdownImages(content, hasImage, project.targetAudience, nextFigure)
+      : { text: "", usedImage: false };
+    if (rewritten.text) {
+      lines.push(rewritten.text);
       lines.push("");
     }
-    if (!hasInlinePlaceholder && section.imageDataUrl) {
-      const matched =
-        resolvedImages.find((img) => img.sectionId === section.id) ??
-        resolvedImages[consumedImageCount];
-      consumedImageCount += 1;
-      const targetPath =
-        matched?.refPath ||
-        `images/${String(consumedImageCount).padStart(2, "0")}.png`;
+    if (hasImage && !rewritten.usedImage) {
       const alt =
         section.imageCaption?.trim() ||
         section.heading.trim() ||
-        (isEnglish ? `Figure ${consumedImageCount}: what this shows` : `证据图${consumedImageCount}`);
-      lines.push(`![${alt}](${targetPath})`);
+        (isEnglish ? `Figure ${nextFigure}: what this shows` : `证据图${nextFigure}`);
+      lines.push(`![${alt}](images/${figureImageFileName(nextFigure, project.targetAudience)})`);
       lines.push("");
     }
+    if (hasImage) figureNumber += 1;
   }
 
   if (project.cta.trim()) {
@@ -117,7 +126,7 @@ export function exportToStandaloneHtml(
   const title = project.activeTitle.trim() || "未命名 X 长文";
   const isEnglish = project.targetAudience === "en";
   const resolvedImages = resolveBodyImages(project);
-  let consumedImageCount = 0;
+  let figureNumber = 0;
 
   const bodyParts: string[] = [];
   bodyParts.push(`<h1>${escapeHtmlAttr(title)}</h1>`);
@@ -148,23 +157,30 @@ export function exportToStandaloneHtml(
     }
     const content = section.content.trim();
     const hasInlinePlaceholder = /!\[[^\]]*\]\([^)]+\)/.test(content);
+    let usedSectionImage = false;
     if (content) {
       for (const line of content.split(/\n+/)) {
         const trimmed = line.trim();
         if (!trimmed) continue;
         const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
         if (imgMatch) {
-          const matched = resolvedImages[consumedImageCount];
-          consumedImageCount += 1;
-          const alt = imgMatch[1].trim() || matched?.alt || (isEnglish ? "what this shows" : "证据图");
-          if (matched?.dataUrl) {
+          const alt = imgMatch[1].trim() || (isEnglish ? "what this shows" : "证据图");
+          const matched = resolvedImages.find((img) => img.sectionId === section.id);
+          const dataUrl = section.imageDataUrl || matched?.dataUrl;
+          if (dataUrl && !usedSectionImage) {
+            usedSectionImage = true;
+            figureNumber += 1;
             bodyParts.push(
-              `<figure><img src="${matched.dataUrl}" alt="${escapeHtmlAttr(
+              `<figure><img src="${dataUrl}" alt="${escapeHtmlAttr(
                 alt
               )}" /><figcaption>${escapeHtmlAttr(alt)}</figcaption></figure>`
             );
           } else {
-            bodyParts.push(`<p>[待补图：${escapeHtmlAttr(alt)}]</p>`);
+            bodyParts.push(
+              `<p>${escapeHtmlAttr(
+                isEnglish ? `[Image not attached: ${alt}]` : `[待补图：${alt}]`
+              )}</p>`
+            );
           }
         } else {
           bodyParts.push(`<p>${escapeHtmlAttr(trimmed)}</p>`);
@@ -172,14 +188,14 @@ export function exportToStandaloneHtml(
       }
     }
     if (!hasInlinePlaceholder && section.imageDataUrl) {
+      figureNumber += 1;
       const matched =
         resolvedImages.find((img) => img.sectionId === section.id) ??
-        resolvedImages[consumedImageCount];
-      consumedImageCount += 1;
+        resolvedImages[figureNumber - 1];
       const alt =
         section.imageCaption?.trim() ||
         section.heading.trim() ||
-        (isEnglish ? `Figure ${consumedImageCount}: what this shows` : `证据图${consumedImageCount}`);
+        (isEnglish ? `Figure ${figureNumber}: what this shows` : `证据图${figureNumber}`);
       bodyParts.push(
         `<figure><img src="${
           matched?.dataUrl || section.imageDataUrl

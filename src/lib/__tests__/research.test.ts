@@ -328,6 +328,37 @@ https://example.com/grok`;
     expect(parsed.draft.cta).toBe("收束");
   });
 
+  it("keeps per-paragraph zhGloss from a Title and heading paste", () => {
+    const raw = `Title: The toolchain changed
+Title gloss: 工具链变了，不是聊天框。
+Intro: The result comes first.
+
+zhGloss: 第一段在说结果。
+
+The second sentence still stands.
+zhGloss: 第二段仍成立。
+## What stopped
+Heading gloss: 这一章讲停在哪。
+Reuters reported a pause.
+zhGloss: 路透写了暂停。
+## Who pays
+Buyers lose a date.
+概要：买方失去日期。
+## What to do
+Check the email.
+Ending: Delivered compute is the scarce thing.
+zhGloss: 稀缺的是交付算力。`;
+    const parsed = parseDraftFromAIResponse(raw);
+    if (!parsed.ok) throw new Error(parsed.reason);
+    expect(parsed.draft.titleZhGloss).toContain("工具链");
+    expect(parsed.draft.introParagraphs?.[0].zhGloss).toContain("结果");
+    expect(parsed.draft.introParagraphs?.[1].zhGloss).toContain("仍成立");
+    expect(parsed.draft.sections[0].headingZhGloss).toContain("停在哪");
+    expect(parsed.draft.sections[0].paragraphs?.[0].zhGloss).toContain("路透");
+    expect(parsed.draft.sections[1].paragraphs?.[0].zhGloss).toContain("买方");
+    expect(parsed.draft.ctaZhGloss).toContain("交付算力");
+  });
+
   it("parses paste-back JSON that uses typographic quotes", () => {
     const raw = `{
       “activeTitle”: “The toolchain changed”,

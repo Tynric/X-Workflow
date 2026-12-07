@@ -391,10 +391,10 @@ export async function POST(request: Request) {
         cta: body.articlePayload.cta,
       };
       const targetDesc = toEnglish
-        ? "an idiomatic English X Article longer than 3000 English words, with the method written out. Add a Simplified Chinese zhGloss for every paragraph. Do not publish the gloss. Do not stitch any previous gloss into the English body."
+        ? "an idiomatic English X Article. The English body must be strictly longer than 3000 English words (3001 or more). If the source is shorter, expand the method, the steps, and the failure points until it clears that gate. Do not return a shorter article. Add a Simplified Chinese zhGloss for every paragraph. Do not publish the gloss. Do not stitch any previous gloss into the English body."
         : body.targetLanguage === "zh-TW"
-        ? "地道繁體中文，全文大於 3000 字，方法與實操寫透。不要生成中文概要，也不要把原英文稿的 zhGloss 拼進正文。"
-        : "地道简体中文，全文大于 3000 字，方法与实操写透。不要生成中文概要，也不要把原英文稿的 zhGloss 拼进正文。";
+        ? "地道繁體中文。正文漢字必須嚴格大於 3000 字（至少 3001 字）。原文更短時，把方法、步驟和踩坑補到超過 3000 字，不能交回兩千多字的縮寫。不要生成中文概要，也不要把原英文稿的 zhGloss 拼進正文。"
+        : "地道简体中文。正文汉字必须严格大于 3000 字（至少 3001 字）。原文更短时，把方法、步骤和踩坑补到超过 3000 字，不能交回两千多字的缩写。不要生成中文概要，也不要把原英文稿的 zhGloss 拼进正文。";
 
       const prompt = [
         `请将以下文章正文以及 5:2 封面图里的全部文字（包括主标题、副标题、角标、底部小字标签 pills 以及每张配图图注 imageCaption）全部地道改写/转换为：${targetDesc}。`,

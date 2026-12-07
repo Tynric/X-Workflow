@@ -136,6 +136,11 @@ describe("English-region quality path", () => {
     project.firstReplyLinks = collectCitationLinks(project);
     const before = runPublishChecks(project);
     expect(before.items.find((item) => item.id === "hollow-sections")?.passed).toBe(false);
+    project.sections.push({ id: "s3", heading: "Empty chapter", content: "" });
+    const emptyNamed = runPublishChecks(project);
+    expect(emptyNamed.items.find((item) => item.id === "hollow-sections")?.detail).toContain(
+      "Empty chapter"
+    );
     expect(checkVoiceViolations(project.sections[1].content).map((item) => item.rule)).toContain(
       "英文套话"
     );

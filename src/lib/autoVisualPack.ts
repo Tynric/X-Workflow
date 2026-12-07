@@ -94,7 +94,15 @@ export async function autoVisualPack(
     if (section.imageDataUrl) {
       const built = buildCompleteCaption({
         audience: after.targetAudience,
-        what: section.imageSourceTitle || (section.imageIsManual ? "操作界面截图" : "原文中的配图"),
+        what:
+          section.imageSourceTitle ||
+          (after.targetAudience === "en"
+            ? section.imageIsManual
+              ? "a screenshot of the working screen"
+              : "the figure in the source"
+            : section.imageIsManual
+              ? "操作界面截图"
+              : "原文中的配图"),
         claim,
         sourceTitle: section.imageSourceTitle,
         manual: Boolean(section.imageIsManual) || tutorial,

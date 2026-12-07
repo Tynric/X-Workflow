@@ -158,6 +158,15 @@ export function formatFigureFileStem(
   return `${num}-图${label}`;
 }
 
+export function figureImageFileName(
+  figNumber: number,
+  audience?: ArticleProject["targetAudience"] | boolean,
+  ext = "png"
+): string {
+  const cleanExt = ext.replace(/^\./, "").toLowerCase().replace("jpeg", "jpg") || "png";
+  return `${formatFigureFileStem(figNumber, audience)}.${cleanExt}`;
+}
+
 /**
  * Builds a clean, human-friendly Chinese folder name under exports/
  * e.g. "2026-11-28_1245_谷歌质谱AI解析分子结构"
@@ -260,7 +269,7 @@ export function findHollowSections(project: ArticleProject): string[] {
       .split(/\s+/)
       .filter((word) => /[A-Za-z0-9]/.test(word)).length;
     const label = section.heading.trim() || `第 ${index + 1} 节`;
-    return words > 0 && words < 40 ? [label] : [];
+    return words < 40 ? [label] : [];
   });
 }
 
@@ -818,13 +827,13 @@ export function runPublishChecks(project: ArticleProject): PublishCheckReport {
       },
       {
         id: "hollow-sections",
-        label: "没有过短的空段",
+        label: "过短空段",
         passed: hollowSections.length === 0,
         severity: "error",
         detail:
           hollowSections.length === 0
             ? "通过 各节都有展开"
-            : `这些段落不足 40 个词，不能当正文：${hollowSections.join("、")}`,
+            : `过短空段：${hollowSections.join("、")}。空白章节和不足 40 个英文词的章节不能当正文。`,
       }
     );
     const words = englishWords;
