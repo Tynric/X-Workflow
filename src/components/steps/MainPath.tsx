@@ -10,6 +10,7 @@ import {
   getDefaultHotTopics,
 } from "@/lib/research";
 import type { HotSourceItem } from "@/lib/hotSources";
+import { scoreHotSnapshot, type RecommendCard } from "@/lib/hotRecommend";
 import { TARGET_AUDIENCES } from "@/lib/scriptConvert";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
@@ -30,7 +31,12 @@ export function MainPath() {
     collabMode === "api" && validateProviderConfig(providers[activeProvider]).valid;
 
   const [topics, setTopics] = useState<HotTopic[]>(() => getDefaultHotTopics());
-  const [hotItems, setHotItems] = useState<HotSourceItem[]>([]);
+  const [zones, setZones] = useState<{ zh: RecommendCard[]; en: RecommendCard[] }>({
+    zh: [],
+    en: [],
+  });
+  const [region, setRegion] = useState<"zh" | "en" | "both">("zh");
+  const [pickedZone, setPickedZone] = useState<"zh" | "en" | null>(null);
   const [picked, setPicked] = useState<HotTopic | null>(null);
   const [refined, setRefined] = useState("");
   const [custom, setCustom] = useState("");
@@ -40,17 +46,36 @@ export function MainPath() {
   const audience = project.targetAudience ?? "zh-CN";
 
   useEffect(() => {
+    const saved = window.localStorage.getItem("xwf-recommend-zone");
+    if (saved === "zh" || saved === "en" || saved === "both") setRegion(saved);
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
-    const channel = audience === "en" ? "english" : "chinese";
     fetch("/api/hot-sources")
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { items?: HotSourceItem[] } | null) => {
-        if (cancelled || !data?.items?.length) return;
-        setHotItems(data.items.slice(0, 12));
+      .then((data: { items?: HotSourceItem[]; zones?: { zh: RecommendCard[]; en: RecommendCard[] } } | null) => {
+        if (cancelled || !data) return;
+        if (data.zones) {
+          setZones(data.zones);
+          return;
+        }
+        if (data.items?.length) {
+          const scored = scoreHotSnapshot(data.items);
+          setZones({ zh: scored.zh, en: scored.en });
+        }
       })
       .catch(() => {
-        // recommendations still come from the local list
+        // curated cards stay on screen when the hot list is unreachable
       });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const channel = audience === "en" ? "english" : "chinese";
     fetch(`/api/trends?channel=${channel}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { topics?: HotTopic[] } | null) => {
@@ -65,10 +90,18 @@ export function MainPath() {
     };
   }, [audience]);
 
-  const recommended = topics[0];
   const refinements = picked
     ? buildTopicRefinements(picked.title, picked.zhSummary)
     : [];
+  const regionColumns: Array<["zh" | "en", RecommendCard[]]> =
+    region === "en"
+      ? [["en", zones.en]]
+      : region === "zh"
+        ? [["zh", zones.zh]]
+        : [
+            ["zh", zones.zh],
+            ["en", zones.en],
+          ];
 
   const writeTopic = async (title: string) => {
     const q = title.trim();
@@ -110,13 +143,47 @@ export function MainPath() {
       </div>
 
       <div className="flex flex-wrap items-center justify-center gap-2">
+        {(
+          [
+            ["zh", "中文区"],
+            ["en", "英文区"],
+            ["both", "双区并列"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              setRegion(id);
+              window.localStorage.setItem("xwf-recommend-zone", id);
+              if (id === "en") setTargetAudience("en");
+              if (id === "zh" && audience === "en") setTargetAudience("zh-CN");
+            }}
+            className={`rounded-full px-3 py-1 text-xs font-medium ${
+              region === id ? "bg-zinc-900 text-white" : "border border-zinc-200 text-zinc-600"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-center gap-2">
         {TARGET_AUDIENCES.map((aud) => {
           const active = (project.targetAudience ?? "zh-CN") === aud.id;
           return (
             <button
               key={aud.id}
               type="button"
-              onClick={() => setTargetAudience(aud.id)}
+              onClick={() => {
+                setTargetAudience(aud.id);
+                setRegion((current) => {
+                  if (current === "both") return current;
+                  const next = aud.id === "en" ? "en" : "zh";
+                  window.localStorage.setItem("xwf-recommend-zone", next);
+                  return next;
+                });
+              }}
               className={`rounded-full px-3 py-1 text-xs font-medium ${
                 active ? "bg-indigo-600 text-white" : "border border-zinc-200 text-zinc-600"
               }`}
@@ -173,42 +240,53 @@ export function MainPath() {
         </div>
       )}
 
-      {hotItems.length > 0 && !picked && (
-        <div className="space-y-2">
-          <div className="text-xs font-medium text-zinc-700">刚拉到的热榜（已裁成短字段）</div>
-          {hotItems
-            .filter((item) =>
-              audience === "en"
-                ? item.source === "Hacker News" || item.source === "Google News 英文"
-                : item.source === "微博热搜" ||
-                  item.source === "百度热搜" ||
-                  item.source === "知乎热榜" ||
-                  item.source === "Google News 中文"
+      {!picked && (zones.zh.length > 0 || zones.en.length > 0) && (
+        <div className={region === "both" ? "grid gap-4 md:grid-cols-2" : "space-y-2"}>
+          {regionColumns.map(([id, cards]) => (
+              <div key={id} className="space-y-2">
+                <div className="text-xs font-medium text-zinc-700">
+                  {id === "zh" ? "中文区推荐" : "英文区推荐"}
+                </div>
+                {cards.length === 0 && (
+                  <p className="text-xs text-zinc-400">这一区还没有达到推荐线的条目。</p>
+                )}
+                {cards.map((card) => (
+                  <button
+                    key={card.topic_id}
+                    type="button"
+                    onClick={() => {
+                      if (card.zone === "en") setTargetAudience("en");
+                      else if (audience === "en") setTargetAudience("zh-CN");
+                      setPickedZone(card.zone);
+                      setPicked({
+                        id: card.topic_id,
+                        title: card.title,
+                        zhSummary: card.why,
+                        summary: card.suggested_angle,
+                        recommendScore: 0,
+                        tag: card.zone,
+                        source: card.rank_sources[0] || card.zone,
+                        channel: card.zone === "en" ? "english" : "chinese",
+                        url: card.url,
+                        heat: card.heat_display,
+                      });
+                      setRefined(card.title);
+                    }}
+                    className="block w-full rounded-lg border border-zinc-200 px-3 py-2 text-left"
+                  >
+                    <div className="text-sm font-semibold text-zinc-900">{card.title}</div>
+                    <p className="mt-1 text-[11px] text-zinc-500">
+                      {card.battlefield} {card.rank_sources.join(" · ")} {card.heat_display}
+                      {card.url_type === "search" ? " · 搜索页，非原文" : ""}
+                    </p>
+                    <p className="mt-1 text-[11px] text-zinc-600">推荐分 {card.score}</p>
+                    <p className="mt-1 text-xs text-zinc-600">{card.why}</p>
+                    <p className="mt-1 text-[11px] text-zinc-500">建议切入：{card.suggested_angle}</p>
+                  </button>
+                ))}
+              </div>
             )
-            .slice(0, 5)
-            .map((item) => (
-            <button
-              key={`${item.source}-${item.title}`}
-              type="button"
-              onClick={() => {
-                setPicked({
-                  id: item.url || item.title,
-                  title: item.title,
-                  zhSummary: item.tag || item.source,
-                  summary: item.source,
-                  recommendScore: 0,
-                  tag: item.tag || item.source,
-                  source: item.source,
-                  channel: "chinese",
-                  url: item.url,
-                });
-                setRefined(item.title);
-              }}
-              className="block w-full rounded-lg border border-zinc-100 px-3 py-2 text-left text-xs"
-            >
-              <span className="text-zinc-400">{item.source}</span> {item.title}
-            </button>
-          ))}
+          )}
         </div>
       )}
 
@@ -249,6 +327,20 @@ export function MainPath() {
       {picked && (
         <div className="space-y-3">
           <div className="text-sm font-medium text-zinc-900">把题目收束成一句</div>
+          {pickedZone === "zh" && (
+            <p className="text-xs text-zinc-500">
+              热度来自微博、百度、知乎或新闻。默认仍写成中文 X 长文。英文区要另选英文源上的题目。
+            </p>
+          )}
+          {picked.summary && picked.summary !== picked.title && (
+            <button
+              type="button"
+              onClick={() => setRefined(picked.summary)}
+              className="block w-full rounded-xl border border-zinc-200 p-3 text-left text-sm"
+            >
+              {picked.summary}
+            </button>
+          )}
           {refinements.map((option) => (
             <button
               key={option}

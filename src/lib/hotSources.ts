@@ -3,27 +3,50 @@ export interface HotSourceItem {
   rank?: number;
   title: string;
   url?: string;
-  url_type?: "search" | "article";
+  url_type?: "search" | "article" | "question" | "hn_item";
+  discussion_url?: string;
   heat?: string;
   tag?: string;
   published_at?: string;
+  comments?: number;
 }
 
 export const HOT_SOURCE_TIMEOUT_MS = 12_000;
-export const HOT_SOURCE_CACHE_MS = 30 * 60 * 1000;
+/** Weibo and Baidu stay inside the 15–30 minute window. */
+export const FAST_HOT_SOURCE_CACHE_MS = 20 * 60 * 1000;
+/** Zhihu, Hacker News, and Google News stay inside the 30–60 minute window. */
+export const SLOW_HOT_SOURCE_CACHE_MS = 45 * 60 * 1000;
+export const HOT_SOURCE_CACHE_MS = FAST_HOT_SOURCE_CACHE_MS;
 export const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 
-const LIMIT = 15;
+export const PRIORITY_HOT_SOURCES = [
+  "微博热搜",
+  "百度热搜",
+  "Hacker News",
+  "Google News 英文",
+  "Google News 中文",
+  "知乎热榜",
+] as const;
+
+const LIMIT = 20;
+
+export function cacheTtlMs(source: string): number {
+  return source === "微博热搜" || source === "百度热搜"
+    ? FAST_HOT_SOURCE_CACHE_MS
+    : SLOW_HOT_SOURCE_CACHE_MS;
+}
 
 function omitEmpty(item: HotSourceItem): HotSourceItem {
   const out: HotSourceItem = { source: item.source, title: item.title };
   if (item.rank != null) out.rank = item.rank;
   if (item.url) out.url = item.url;
   if (item.url_type) out.url_type = item.url_type;
+  if (item.discussion_url) out.discussion_url = item.discussion_url;
   if (item.heat) out.heat = item.heat;
   if (item.tag) out.tag = item.tag;
   if (item.published_at) out.published_at = item.published_at;
+  if (item.comments != null) out.comments = item.comments;
   return out;
 }
 
@@ -96,7 +119,8 @@ export function trimFirebaseHnItem(
     rank,
     title,
     url: storyUrl || itemUrl || undefined,
-    url_type: storyUrl ? "article" : "search",
+    url_type: storyUrl ? "article" : itemUrl ? "hn_item" : undefined,
+    discussion_url: storyUrl && itemUrl ? itemUrl : undefined,
     heat: item.score != null ? String(item.score) : undefined,
     published_at: Number.isFinite(time) && time > 0 ? new Date(time * 1000).toISOString() : undefined,
   });
@@ -112,14 +136,17 @@ export function trimHackerNews(payload: unknown, limit = LIMIT): HotSourceItem[]
     const itemUrl = hit.objectID
       ? `https://news.ycombinator.com/item?id=${hit.objectID}`
       : "";
+    const comments = Number(hit.num_comments);
     return [
       omitEmpty({
         source: "Hacker News",
         rank: index + 1,
         title,
         url: storyUrl || itemUrl || undefined,
-        url_type: storyUrl ? "article" : "search",
+        url_type: storyUrl ? "article" : itemUrl ? "hn_item" : undefined,
+        discussion_url: storyUrl && itemUrl ? itemUrl : undefined,
         heat: hit.points != null ? String(hit.points) : undefined,
+        comments: Number.isFinite(comments) ? comments : undefined,
         published_at: hit.created_at ? String(hit.created_at) : undefined,
       }),
     ];
@@ -135,7 +162,7 @@ export function trimGoogleNewsRss(
   const rss = xml.matchAll(/<item>([\s\S]*?)<\/item>/gi);
   for (const match of rss) {
     if (items.length >= limit) break;
-    const block = match[1];
+    const block = match[1].replace(/<description\b[\s\S]*?<\/description>/gi, "");
     const title = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "";
     const link = block.match(/<link[^>]*>([\s\S]*?)<\/link>/i)?.[1] ?? "";
     const date = block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i)?.[1] ?? "";
@@ -172,7 +199,7 @@ export function trimZhihuHot(payload: unknown, limit = LIMIT): HotSourceItem[] {
         rank: index + 1,
         title,
         url: id ? `https://www.zhihu.com/question/${id}` : undefined,
-        url_type: "article",
+        url_type: id ? "question" : undefined,
         heat: row.detail_text ? String(row.detail_text) : undefined,
       }),
     ];
@@ -188,83 +215,153 @@ async function fetchText(url: string, headers: Record<string, string>): Promise<
   return res.text();
 }
 
-let memoryCache: { at: number; items: HotSourceItem[] } | null = null;
+export interface HotSourceStatus {
+  source: string;
+  count: number;
+  cacheHit: boolean;
+  ok: boolean;
+  stale: boolean;
+  ms: number;
+}
+
+interface SourceBucket {
+  at: number;
+  items: HotSourceItem[];
+}
+
+const sourceCache = new Map<string, SourceBucket>();
+
+export function resetHotSourceCache(): void {
+  sourceCache.clear();
+}
 
 export async function loadHotSources(now = Date.now()): Promise<{
   items: HotSourceItem[];
   failed: string[];
+  sources: HotSourceStatus[];
 }> {
-  if (memoryCache && now - memoryCache.at < HOT_SOURCE_CACHE_MS) {
-    return { items: memoryCache.items, failed: [] };
-  }
   const headers = {
     "User-Agent": BROWSER_UA,
     Accept: "application/json, text/plain, */*",
   };
-  const jobs: Array<[string, Promise<HotSourceItem[]>]> = [
+  const jobs: Array<[string, () => Promise<HotSourceItem[]>]> = [
     [
       "微博热搜",
-      fetchText("https://weibo.com/ajax/side/hotSearch", {
-        ...headers,
-        Referer: "https://weibo.com/",
-      }).then((text) => trimWeiboHot(JSON.parse(text))),
+      () =>
+        fetchText("https://weibo.com/ajax/side/hotSearch", {
+          ...headers,
+          Referer: "https://weibo.com/",
+        }).then((text) => trimWeiboHot(JSON.parse(text))),
     ],
     [
       "百度热搜",
-      fetchText("https://top.baidu.com/api/board?platform=wise&tab=realtime", {
-        ...headers,
-        Referer: "https://top.baidu.com/board?tab=realtime",
-      }).then((text) => trimBaiduHot(JSON.parse(text))),
+      () =>
+        fetchText("https://top.baidu.com/api/board?platform=wise&tab=realtime", {
+          ...headers,
+          Referer: "https://top.baidu.com/board?tab=realtime",
+        }).then((text) => trimBaiduHot(JSON.parse(text))),
     ],
-    ["Hacker News", loadHackerNews(headers)],
+    ["Hacker News", () => loadHackerNews(headers)],
     [
       "Google News 英文",
-      fetchText("https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en", {
-        ...headers,
-        Accept: "application/rss+xml, application/xml, text/xml",
-      }).then((xml) => trimGoogleNewsRss(xml, "Google News 英文")),
+      () =>
+        fetchText("https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en", {
+          ...headers,
+          Accept: "application/rss+xml, application/xml, text/xml",
+        }).then((xml) => trimGoogleNewsRss(xml, "Google News 英文")),
     ],
     [
       "Google News 中文",
-      fetchText("https://news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans", {
-        ...headers,
-        Accept: "application/rss+xml, application/xml, text/xml",
-      }).then((xml) => trimGoogleNewsRss(xml, "Google News 中文")),
+      () =>
+        fetchText("https://news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans", {
+          ...headers,
+          Accept: "application/rss+xml, application/xml, text/xml",
+        }).then((xml) => trimGoogleNewsRss(xml, "Google News 中文")),
     ],
     [
       "知乎热榜",
-      fetchText("https://api.zhihu.com/topstory/hot-list?limit=30", {
-        ...headers,
-        Referer: "https://www.zhihu.com/",
-      }).then((text) => trimZhihuHot(JSON.parse(text))),
+      () =>
+        fetchText("https://api.zhihu.com/topstory/hot-list?limit=30", {
+          ...headers,
+          Referer: "https://www.zhihu.com/",
+        }).then((text) => trimZhihuHot(JSON.parse(text))),
     ],
   ];
-  const settled = await Promise.allSettled(jobs.map(([, job]) => job));
-  const items: HotSourceItem[] = [];
-  const failed: string[] = [];
-  settled.forEach((result, index) => {
-    if (result.status === "fulfilled") items.push(...result.value);
-    else failed.push(jobs[index][0]);
-  });
-  const deduped = dedupeHotItems(items);
-  if (deduped.length > 0) memoryCache = { at: now, items: deduped };
-  return { items: deduped, failed };
-}
-
-function dedupeHotItems(items: HotSourceItem[]): HotSourceItem[] {
-  const seen = new Set<string>();
-  return items.filter((item) => {
-    const key = item.title.toLowerCase().replace(/\s+/g, " ").slice(0, 80);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const settled = await Promise.all(
+    jobs.map(async ([source, run]) => {
+      const started = Date.now();
+      const cached = sourceCache.get(source);
+      if (cached && now - cached.at < cacheTtlMs(source)) {
+        return {
+          source,
+          items: cached.items,
+          status: {
+            source,
+            count: cached.items.length,
+            cacheHit: true,
+            ok: true,
+            stale: false,
+            ms: 0,
+          } satisfies HotSourceStatus,
+        };
+      }
+      try {
+        const items = await run();
+        if (items.length > 0) {
+          sourceCache.set(source, { at: now, items });
+          return {
+            source,
+            items,
+            status: {
+              source,
+              count: items.length,
+              cacheHit: false,
+              ok: true,
+              stale: false,
+              ms: Date.now() - started,
+            } satisfies HotSourceStatus,
+          };
+        }
+      } catch {
+        // One source failing must not drop the others.
+      }
+      if (cached && cached.items.length > 0) {
+        return {
+          source,
+          items: cached.items,
+          status: {
+            source,
+            count: cached.items.length,
+            cacheHit: false,
+            ok: false,
+            stale: true,
+            ms: Date.now() - started,
+          } satisfies HotSourceStatus,
+        };
+      }
+      return {
+        source,
+        items: [] as HotSourceItem[],
+        status: {
+          source,
+          count: 0,
+          cacheHit: false,
+          ok: false,
+          stale: false,
+          ms: Date.now() - started,
+        } satisfies HotSourceStatus,
+      };
+    })
+  );
+  const items = settled.flatMap((result) => result.items);
+  const failed = settled.filter((result) => !result.status.ok).map((result) => result.source);
+  return { items, failed, sources: settled.map((result) => result.status) };
 }
 
 async function loadHackerNews(headers: Record<string, string>): Promise<HotSourceItem[]> {
   try {
     const text = await fetchText(
-      "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=20",
+      "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=20&attributesToRetrieve=title,url,points,num_comments,objectID,created_at,author&attributesToHighlight=",
       headers
     );
     const items = trimHackerNews(JSON.parse(text));

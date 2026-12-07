@@ -72,6 +72,7 @@ describe("hot source trims", () => {
       ],
     });
     expect(items[0].url).toBe("https://www.zhihu.com/question/99");
+    expect(items[0].url_type).toBe("question");
     expect(JSON.stringify(items[0])).not.toContain("excerpt");
   });
 });
